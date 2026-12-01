@@ -23,7 +23,7 @@ vi.mock("firebase-admin/app", () => ({
 	getApps: vi.fn(() => [{} as never]),
 }));
 
-import { createApp } from "../../src/app.js";
+import { createAppActive } from "../setup/active-sync.js";
 
 const DATABASE_URL =
 	process.env.TEST_DATABASE_URL ??
@@ -34,7 +34,7 @@ const SCHOOL_KEY = "test-school-key-123";
 // env definida no load do módulo (antes de qualquer request)
 process.env.SCHOOL_KEY = SCHOOL_KEY;
 
-const app = createApp({
+const app = createAppActive({
 	databaseUrl: DATABASE_URL,
 	firebaseProjectId: "test-project",
 });

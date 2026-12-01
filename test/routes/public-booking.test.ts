@@ -25,16 +25,16 @@ vi.mock("firebase-admin/app", () => ({
 	getApps: vi.fn(() => [{} as never]),
 }));
 
-import { createApp } from "../../src/app.js";
 import { slotStillValid } from "../../src/domain/public-booking-ui.js";
 import { resetRateLimit } from "../../src/routes/public-booking.js";
+import { createAppActive } from "../setup/active-sync.js";
 
 const DATABASE_URL =
 	process.env.TEST_DATABASE_URL ??
 	"postgres://postgres:dev@localhost:5433/minha_agenda_dev";
 
 const sql = postgres(DATABASE_URL);
-const app = createApp({
+const app = createAppActive({
 	databaseUrl: DATABASE_URL,
 	firebaseProjectId: "test-project",
 });
@@ -856,9 +856,9 @@ describe("RF-07: link público de agendamento", () => {
 		});
 		expect(svcRes.status).toBe(201);
 
-		// vence o trial direto no banco
+		// vence o trial direto no banco (status 'trial' legado + fim passado)
 		const bizRows = await sql`select id from businesses where slug = ${slug}`;
-		await sql`update businesses set trial_ends_at = now() - interval '1 day' where id = ${bizRows[0]!.id}`;
+		await sql`update businesses set subscription_status = 'trial', trial_ends_at = now() - interval '1 day' where id = ${bizRows[0]!.id}`;
 
 		// info (leitura) continua aberta
 		expect((await app.request(`/p/${slug}/info`)).status).toBe(200);

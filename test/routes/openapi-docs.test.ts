@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createApp } from "../../src/app.js";
 import { openApiSpec } from "../../src/openapi.js";
+import { createAppActive } from "../setup/active-sync.js";
 
 const TEST_DB =
 	process.env.TEST_DATABASE_URL ??
@@ -14,7 +14,7 @@ describe("OpenAPI docs", () => {
 	});
 
 	it("GET /openapi.json serve a spec sem auth", async () => {
-		const app = createApp({
+		const app = createAppActive({
 			databaseUrl: TEST_DB,
 			firebaseProjectId: "test-project",
 		});
@@ -26,7 +26,7 @@ describe("OpenAPI docs", () => {
 	});
 
 	it("GET /docs serve a UI Scalar sem auth", async () => {
-		const app = createApp({
+		const app = createAppActive({
 			databaseUrl: TEST_DB,
 			firebaseProjectId: "test-project",
 		});
@@ -38,7 +38,7 @@ describe("OpenAPI docs", () => {
 	});
 
 	it("anti-drift: toda rota authed do app aparece na spec", async () => {
-		const app = createApp({
+		const app = createAppActive({
 			databaseUrl: TEST_DB,
 			firebaseProjectId: "test-project",
 		});

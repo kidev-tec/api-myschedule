@@ -26,14 +26,14 @@ vi.mock("firebase-admin/messaging", () => ({
 	getMessaging: () => ({ send: sendMock }),
 }));
 
-import { createApp } from "../../src/app.js";
+import { createAppActive } from "../setup/active-sync.js";
 
 const DATABASE_URL =
 	process.env.TEST_DATABASE_URL ??
 	"postgres://postgres:dev@localhost:5433/minha_agenda_dev";
 
 const sql = postgres(DATABASE_URL);
-const app = createApp({
+const app = createAppActive({
 	databaseUrl: DATABASE_URL,
 	firebaseProjectId: "test-project",
 });
@@ -351,67 +351,12 @@ describe("POST/DELETE /v1/devices (registro FCM)", () => {
 	});
 });
 
-describe("POST /v1/internal/trial-reminders", () => {
-	it("sem INTERNAL_KEY configurada → 503 (fail-closed)", async () => {
-		const prev = process.env.INTERNAL_KEY;
-		delete process.env.INTERNAL_KEY;
-		try {
-			const res = await app.request("/v1/internal/trial-reminders", {
-				method: "POST",
-			});
-			expect(res.status).toBe(503);
-		} finally {
-			if (prev !== undefined) process.env.INTERNAL_KEY = prev;
-		}
-	});
-
-	it("header errado → 401; header certo → envia e marca sent", async () => {
-		process.env.INTERNAL_KEY = "test-secret";
-		try {
-			const bad = await app.request("/v1/internal/trial-reminders", {
-				method: "POST",
-				headers: { "x-internal-key": "errada" },
-			});
-			expect(bad.status).toBe(401);
-
-			// business com trial terminando em 2 dias
-			const h = authed(uid());
-			await syncUser(h);
-			const { id } = await me(h);
-			await sql`
-				UPDATE businesses
-				SET trial_ends_at = now() + interval '2 days'
-				WHERE id = ${id}
-			`; // segundo business com trial terminando HOJE (daysLeft = 0)
-			const h2 = authed(uid());
-			await syncUser(h2);
-			const me2 = await me(h2);
-			await sql`
-				UPDATE businesses
-				SET trial_ends_at = now() + interval '4 hours'
-				WHERE id = ${me2.id}
-			`;
-
-			const ok = await app.request("/v1/internal/trial-reminders", {
-				method: "POST",
-				headers: { "x-internal-key": "test-secret" },
-			});
-			expect(ok.status).toBe(200);
-			const body = (await ok.json()) as { sent: number; checked: number };
-			expect(body.checked).toBeGreaterThanOrEqual(1);
-			expect(body.sent).toBeGreaterThanOrEqual(1);
-			expect(sendMock).not.toHaveBeenCalled(); // email, não push
-
-			// segunda chamada imediata NÃO reenvia (trial_reminder_sent_at)
-			const again = await app.request("/v1/internal/trial-reminders", {
-				method: "POST",
-				headers: { "x-internal-key": "test-secret" },
-			});
-			const b2 = (await again.json()) as { sent: number };
-			expect(b2.sent).toBe(0);
-		} finally {
-			delete process.env.INTERNAL_KEY;
-		}
+describe("POST /v1/internal/trial-reminders (extinto, ADR-8)", () => {
+	it("rota não existe mais → 404", async () => {
+		const res = await app.request("/v1/internal/trial-reminders", {
+			method: "POST",
+		});
+		expect(res.status).toBe(404);
 	});
 });
 
