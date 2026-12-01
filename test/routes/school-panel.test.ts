@@ -209,7 +209,13 @@ describe("POST /internal/school/renew", () => {
 			body: JSON.stringify({ business_id: businessId, days: 15 }),
 		});
 		expect(res.status).toBe(200);
-		const body = (await res.json()) as { trial_ends_at: string };
+		// fix R2 PR#66: cortesia grava 'pilot' (paywall fail-closed trata 'trial'
+		// como bloqueado — 'trial' virava no-op silencioso)
+		const body = (await res.json()) as {
+			subscription_status: string;
+			trial_ends_at: string;
+		};
+		expect(body.subscription_status).toBe("pilot");
 		const days =
 			(new Date(body.trial_ends_at).getTime() - Date.now()) / 86_400_000;
 		// 10 dias restantes + 15 novos ≈ 25
@@ -225,7 +231,11 @@ describe("POST /internal/school/renew", () => {
 			body: JSON.stringify({ business_id: businessId, days: 7 }),
 		});
 		expect(res.status).toBe(200);
-		const body = (await res.json()) as { trial_ends_at: string };
+		const body = (await res.json()) as {
+			subscription_status: string;
+			trial_ends_at: string;
+		};
+		expect(body.subscription_status).toBe("pilot");
 		const days =
 			(new Date(body.trial_ends_at).getTime() - Date.now()) / 86_400_000;
 		expect(days).toBeGreaterThan(6);

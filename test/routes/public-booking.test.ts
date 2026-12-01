@@ -788,7 +788,7 @@ describe("RF-07: link público de agendamento", () => {
 		).toBe(true); // 10:00–10:30
 	});
 
-	it("trial com trial_ends_at null → book passa (legado)", async () => {
+	it("fim da gratuidade: pilot → book 201; incomplete/trial legado → 402 (fix R1 PR#66)", async () => {
 		const uid = `pub-null-${Date.now()}`;
 		verifyMock.mockImplementation(async (token: string) => {
 			if (token !== uid) throw new Error("invalid");
@@ -812,18 +812,29 @@ describe("RF-07: link público de agendamento", () => {
 		const svc = (await svcRes.json()) as { id: string };
 
 		const bizRows = await sql`select id from businesses where slug = ${slug}`;
-		await sql`update businesses set subscription_status = 'trial', trial_ends_at = null where id = ${bizRows[0]!.id}`;
+		const book = () =>
+			app.request(`/p/${slug}/book`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					name: "X",
+					phone: "14999995555",
+					service_id: svc.id,
+					starts_at: new Date(Date.now() + 86_400_000).toISOString(),
+				}),
+			});
 
-		const res = await app.request(`/p/${slug}/book`, {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({
-				name: "X",
-				phone: "14999995555",
-				service_id: svc.id,
-				starts_at: new Date(Date.now() + 86_400_000).toISOString(),
-			}),
-		});
+		// não-pagante: bloqueado
+		await sql`update businesses set subscription_status = 'incomplete', trial_ends_at = null where id = ${bizRows[0]!.id}`;
+		expect((await book()).status).toBe(402);
+
+		// trial legado (gratuidade extinta): bloqueado
+		await sql`update businesses set subscription_status = 'trial', trial_ends_at = null where id = ${bizRows[0]!.id}`;
+		expect((await book()).status).toBe(402);
+
+		// pilot (SPEC §3.1: agenda normal): aceita booking
+		await sql`update businesses set subscription_status = 'pilot', trial_ends_at = null where id = ${bizRows[0]!.id}`;
+		const res = await book();
 		expect(res.status).toBe(201);
 	});
 

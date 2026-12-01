@@ -246,6 +246,29 @@ describe("GET /p/:slug/info", () => {
 		}
 	});
 
+	it("profissional com business 'pilot' aparece no seletor (fix R1 PR#66)", async () => {
+		// agregador próprio: não poluir as notificações contadas pelo teste D3
+		const myAgg = await account({ attends: false });
+		await makeAggregator(myAgg);
+		const pilot = await account();
+		await sql`UPDATE businesses SET subscription_status = 'pilot' WHERE id = ${pilot.businessId}`;
+		const l = await link(myAgg, pilot, { position: 0 });
+
+		const j = (await (await get(`/p/${myAgg.slug}/info`)).json()) as Info;
+		// pilot continua visível: SPEC §3.1 — pilot = agenda normal
+		expect(j.professionals?.map((p) => p.id)).toEqual([l]);
+
+		// e recebe booking pelo link do agregador
+		const r = await post(`/p/${myAgg.slug}/book`, {
+			professional_id: l,
+			name: "Cliente Pilot",
+			phone: "14999991212",
+			service_id: pilot.serviceId,
+			starts_at: future(3),
+		});
+		expect(r.status).toBe(201);
+	});
+
 	it("dono do agregador entra no seletor só se atende (D4); logo aparece", async () => {
 		// sem serviço/horário: "owner" indisponível
 		expect((await get(`/p/${agg.slug}/info?professional=owner`)).status).toBe(
