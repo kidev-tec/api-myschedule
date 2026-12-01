@@ -1,6 +1,6 @@
 # SPEC — Finanças F5: checkout com Asaas (subcontas)
 
-Data: 2026-11-27 · Autor: Ezequias + Claude · Estado: **APROVADA (Ezequias, 2026-11-27)** — C1–C6 aprovadas; F5-01 validada no sandbox PJ em 2026-12-01 (§8)
+Data: 2026-11-27 · Autor: Ezequias + Claude · Estado: **APROVADA (Ezequias, 2026-11-27)** — C1–C6 aprovadas; validada no sandbox PJ e ponta a ponta no emulador em 2026-12-01 (§8, §11)
 Branch: `feat/financas-checkout` (api e apk), sobre a F4.
 Prestador escolhido: **Asaas, subcontas** (Ezequias, 2026-11-27).
 
@@ -142,3 +142,10 @@ Quem já usa o Asaas não precisa abrir outra conta. Duas formas de ativar o rec
 **Desconectar (`DELETE /v1/finance/online/account`):** só conta conectada (criada pelo Agenva → 409). Remove o webhook (melhor-esforço: chave já revogada não impede), apaga a chave e volta a `none`. Cobranças já enviadas seguem no Asaas; sem chave, a lista não sincroniza e cancelar pede para cancelar no Asaas.
 
 **Segurança/termos:** a chave dá acesso total à conta (o Asaas não tem chave com escopo, nem OAuth para terceiros): cifrada, nunca devolvida, usada só para cobranças/pagamentos/webhook. Termos de Uso §8 e Política de Privacidade atualizados (app e site, 01/12/2026).
+
+## 11. Teste ponta a ponta (Ezequias, emulador + sandbox PJ, 2026-12-01)
+
+- Criar conta Asaas pelo Agenva: formulário com máscaras, e-mail da conta Asaas, subconta aprovada, Pix criado.
+- Cobrar pelo link: link gerado; pagamento confirmado no sandbox entrou como "Pago pelo link (Asaas)" pela sincronização.
+- Conectar conta existente com a chave "Agenva": conectada, link gerado, desconectar com confirmação.
+- Aprovado ("Funcionou"). PRs api#65 e apk#89 saem do rascunho; termos no site em site#10.
