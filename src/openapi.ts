@@ -846,9 +846,39 @@ export const openApiSpec = {
 					"income_cents, postal_code, address, address_number, complement?, province, " +
 					"name?. A chave da subconta é guardada cifrada. Recurso desligado → 503.",
 				responses: {
-					"201": { description: "{ available, status: pending }" },
+					"201": {
+						description: "{ available, status: pending, mode: subaccount }",
+					},
 					"409": { description: "Já ativado" },
 					"422": { description: "Recusado pelo Asaas" },
+					"503": { description: "Indisponível" },
+				},
+			},
+			delete: {
+				tags: ["Finanças"],
+				summary:
+					"Desconecta a conta Asaas própria (remove webhook e apaga a chave)",
+				description: "Só para conta conectada; conta criada pelo Agenva → 409.",
+				responses: {
+					"200": { description: "{ status: none }" },
+					"409": { description: "Nada conectado ou conta criada pelo Agenva" },
+				},
+			},
+		},
+		"/v1/finance/online/connect": {
+			post: {
+				tags: ["Finanças"],
+				summary:
+					'Conecta a conta Asaas que o profissional já tem (chave de API "Agenva")',
+				description:
+					"Body: api_key. Valida a chave e a aprovação da conta, registra o webhook do " +
+					"Agenva e cria chave Pix se não houver. A chave fica cifrada e nunca volta.",
+				responses: {
+					"201": {
+						description: "{ available, status: approved, mode: connected }",
+					},
+					"409": { description: "Já ativado" },
+					"422": { description: "Chave inválida ou conta não aprovada" },
 					"503": { description: "Indisponível" },
 				},
 			},

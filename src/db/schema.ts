@@ -128,6 +128,11 @@ export const businesses = pgTable("businesses", {
 		.notNull()
 		.default("none"),
 	asaasSubUpdatedAt: timestamp("asaas_sub_updated_at", { withTimezone: true }),
+	// 0032: 'subaccount' (criada pelo Agenva) | 'connected' (conta própria)
+	asaasSubMode: varchar("asaas_sub_mode", { length: 20 })
+		.notNull()
+		.default("subaccount"),
+	asaasSubWebhookId: varchar("asaas_sub_webhook_id", { length: 64 }),
 	createdAt: timestamp("created_at", { withTimezone: true })
 		.notNull()
 		.defaultNow(),

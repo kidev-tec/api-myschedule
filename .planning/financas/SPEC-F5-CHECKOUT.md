@@ -1,6 +1,6 @@
 # SPEC — Finanças F5: checkout com Asaas (subcontas)
 
-Data: 2026-11-27 · Autor: Ezequias + Claude · Estado: **APROVADA (Ezequias, 2026-11-27)** — C1–C6 aprovadas; **F5-01 BLOQUEADA** (conta sandbox é PF — ver §8)
+Data: 2026-11-27 · Autor: Ezequias + Claude · Estado: **APROVADA (Ezequias, 2026-11-27)** — C1–C6 aprovadas; F5-01 validada no sandbox PJ em 2026-12-01 (§8)
 Branch: `feat/financas-checkout` (api e apk), sobre a F4.
 Prestador escolhido: **Asaas, subcontas** (Ezequias, 2026-11-27).
 
@@ -110,3 +110,35 @@ Pendentes para quando houver a conta PJ: cobrança `UNDEFINED` com a chave da su
 - `GET /v1/finance/charges?appointment_id=` · `DELETE /v1/finance/charges/:id` (cancela no Asaas; só `pending`).
 
 **F5-11/12 — app:** card "Recebimento online" em Finanças (ativar: formulário; status pendente/aprovado/recusado) e botão "Cobrar pelo link" no bloco Pagamento (valor, compartilhar link, situação da cobrança, cancelar).
+
+### Validação no sandbox PJ (2026-12-01) — conta `JURIDICA/LIMITED`, aprovada
+
+Feita com o código real (`services/asaas-subaccounts.ts`), dados fictícios:
+
+| Verificação | Resultado |
+|---|---|
+| Criar subconta com `webhooks` (8 eventos) | ✅ `id`, `walletId`, `apiKey` (`$aact_…`); webhook `enabled`, não interrompido |
+| Aprovação | ✅ `APPROVED` na hora (opção "Autoaprovação de subcontas" do sandbox ligada) |
+| URL do webhook `http://localhost…` | ❌ 400 "A url informada é inválida" → precisa de URL pública |
+| Token do webhook com números sequenciais | ❌ 400 "O token não pode conter números sequenciais" → gerar **só com letras** |
+| Cliente por `externalReference` | ✅ reaproveitado na 2ª cobrança |
+| Cobrança `billingType: UNDEFINED` | ✅ `PENDING`, valor correto, `invoiceUrl` |
+| QR Pix sem chave Pix na subconta | ❌ "Você não possui uma chave Pix cadastrada" |
+| `POST /v3/pix/addressKeys {type: EVP}` | ✅ `ACTIVE`; depois o `pixQrCode` funciona |
+| Cancelar (`DELETE /v3/payments/{id}`) | ✅ `deleted: true` |
+
+**Ajustes feitos:** a ativação cria a chave Pix EVP da subconta (melhor-esforço); `GET /v1/finance/charges` sincroniza as cobranças em aberto com o Asaas (`GET /v3/payments/{id}`) usando a mesma lógica idempotente do webhook (`routes/charge-events.ts`) — cobre webhook que não chega (API local sem URL pública, fila do Asaas interrompida).
+
+**Produção:** `ASAAS_SUBACCOUNT_WEBHOOK_URL=https://api-agenva.kidev.tec.br`; `ASAAS_SUBACCOUNT_WEBHOOK_TOKEN` só com letras (32–255, sem espaços); `ASAAS_SUBACCOUNT_ENC_KEY` gerada uma vez e nunca trocada.
+
+## 10. Conectar conta Asaas já existente (Ezequias, 2026-12-01)
+
+Quem já usa o Asaas não precisa abrir outra conta. Duas formas de ativar o recebimento online:
+- **Criar minha conta Asaas** (subconta, §2) — campo opcional "E-mail da conta Asaas" (o Asaas recusa e-mail já usado em outra conta dele);
+- **Já tenho conta no Asaas** — o profissional gera em *Integrações → Chaves de API* uma chave com o nome **"Agenva"** (identificável e revogável) e cola no app.
+
+**Conectar (`POST /v1/finance/online/connect {api_key}`):** valida a chave (`GET /v3/myAccount/status`; 401 → "Chave de API inválida…"; não aprovada → 422), lê a carteira (`GET /v3/wallets`), registra o webhook do Agenva na conta (`POST /v3/webhooks`), cria chave Pix EVP se não houver (melhor-esforço) e guarda a chave **cifrada** com `asaas_sub_mode = 'connected'` (migration 0032, que guarda também o id do webhook). Validado no sandbox em 2026-12-01 (wallets, criar/apagar webhook, Pix keys, chave inválida → 401).
+
+**Desconectar (`DELETE /v1/finance/online/account`):** só conta conectada (criada pelo Agenva → 409). Remove o webhook (melhor-esforço: chave já revogada não impede), apaga a chave e volta a `none`. Cobranças já enviadas seguem no Asaas; sem chave, a lista não sincroniza e cancelar pede para cancelar no Asaas.
+
+**Segurança/termos:** a chave dá acesso total à conta (o Asaas não tem chave com escopo, nem OAuth para terceiros): cifrada, nunca devolvida, usada só para cobranças/pagamentos/webhook. Termos de Uso §8 e Política de Privacidade atualizados (app e site, 01/12/2026).

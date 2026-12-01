@@ -4,11 +4,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	AsaasError,
+	accountInfo,
+	accountWallet,
 	cancelCharge,
 	createCharge,
+	createPixKey,
 	createSubaccount,
+	deleteWebhook,
 	ensureCustomer,
+	getCharge,
+	hasActivePixKey,
 	loadSubaccountConfig,
+	paymentStatusToEvent,
+	registerWebhook,
 	SUBACCOUNT_EVENTS,
 	subaccountStatus,
 } from "../../src/services/asaas-subaccounts.js";
@@ -142,5 +150,80 @@ describe("RF-F13 — chamadas ao Asaas", () => {
 		const err = await subaccountStatus(cfg, "sk").catch((e) => e);
 		expect(err).toBeInstanceOf(AsaasError);
 		expect(err).toMatchObject({ status, message });
+	});
+});
+
+describe("RF-F13 — Pix e sincronização", () => {
+	it("cria chave Pix EVP e lê a cobrança com a chave da subconta", async () => {
+		fetchMock
+			.mockResolvedValueOnce(json({ status: "ACTIVE" }))
+			.mockResolvedValueOnce(json({ status: "RECEIVED", billingType: "PIX" }));
+		await createPixKey(cfg, "sk");
+		expect(await getCharge(cfg, "sk", "pay9")).toEqual({
+			status: "RECEIVED",
+			billingType: "PIX",
+		});
+		const calls = fetchMock.mock.calls as [string, RequestInit][];
+		expect(calls[0]?.[0]).toBe(
+			"https://api-sandbox.asaas.com/v3/pix/addressKeys",
+		);
+		expect(JSON.parse(calls[0]?.[1].body as string)).toEqual({ type: "EVP" });
+		expect(calls[1]?.[0]).toBe(
+			"https://api-sandbox.asaas.com/v3/payments/pay9",
+		);
+	});
+
+	it.each([
+		[{ status: "RECEIVED" }, "PAYMENT_RECEIVED"],
+		[{ status: "CONFIRMED" }, "PAYMENT_RECEIVED"],
+		[{ status: "RECEIVED_IN_CASH" }, "PAYMENT_RECEIVED"],
+		[{ status: "OVERDUE" }, "PAYMENT_OVERDUE"],
+		[{ status: "REFUNDED" }, "PAYMENT_REFUNDED"],
+		[{ status: "RECEIVED", deleted: true }, "PAYMENT_DELETED"],
+		[{ status: "PENDING" }, null],
+	])("paymentStatusToEvent(%j) = %s", (p, event) => {
+		expect(paymentStatusToEvent(p)).toBe(event);
+	});
+});
+
+describe("RF-F13 — conta existente conectada", () => {
+	it("info, carteira, webhook e chaves Pix com a chave do profissional", async () => {
+		fetchMock
+			.mockResolvedValueOnce(json({ id: "acc9", general: "APPROVED" }))
+			.mockResolvedValueOnce(json({}))
+			.mockResolvedValueOnce(json({ data: [{ id: "wal9" }] }))
+			.mockResolvedValueOnce(json({}))
+			.mockResolvedValueOnce(json({ id: "wh9" }))
+			.mockResolvedValueOnce(json({ deleted: true }))
+			.mockResolvedValueOnce(
+				json({ data: [{ status: "AWAITING" }, { status: "ACTIVE" }] }),
+			)
+			.mockResolvedValueOnce(json({}));
+		expect(await accountInfo(cfg, "pk")).toEqual({
+			id: "acc9",
+			general: "APPROVED",
+		});
+		expect(await accountInfo(cfg, "pk")).toEqual({
+			id: null,
+			general: "PENDING",
+		});
+		expect(await accountWallet(cfg, "pk")).toBe("wal9");
+		expect(await accountWallet(cfg, "pk")).toBeNull();
+		expect(await registerWebhook(cfg, "pk", "biz-9", "pro@t.dev")).toBe("wh9");
+		await deleteWebhook(cfg, "pk", "wh9");
+		expect(await hasActivePixKey(cfg, "pk")).toBe(true);
+		expect(await hasActivePixKey(cfg, "pk")).toBe(false);
+		const calls = fetchMock.mock.calls as [string, RequestInit][];
+		expect(
+			calls.every(
+				([, i]) => (i.headers as Record<string, string>).access_token === "pk",
+			),
+		).toBe(true);
+		expect(JSON.parse(calls[4]?.[1].body as string)).toMatchObject({
+			name: "Agenva",
+			url: "https://api.agenva.test/webhooks/asaas/subaccounts/biz-9",
+			email: "pro@t.dev",
+		});
+		expect(calls[5]?.[0]).toBe("https://api-sandbox.asaas.com/v3/webhooks/wh9");
 	});
 });

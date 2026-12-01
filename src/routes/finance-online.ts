@@ -30,15 +30,24 @@ import { dayKey } from "../domain/schedule-day.js";
 import { decryptWith, encryptWith } from "../domain/token-crypto.js";
 import {
 	AsaasError,
+	accountInfo,
+	accountWallet,
 	cancelCharge,
 	createCharge,
+	createPixKey,
 	createSubaccount,
+	deleteWebhook,
 	ensureCustomer,
+	getCharge,
+	hasActivePixKey,
 	loadSubaccountConfig,
+	paymentStatusToEvent,
+	registerWebhook,
 	type SubaccountConfig,
 	subaccountStatus,
 } from "../services/asaas-subaccounts.js";
 import type { AppEnv } from "../types.js";
+import { applyPaymentEvent } from "./charge-events.js";
 import {
 	firstIssue,
 	HttpError,
@@ -63,6 +72,9 @@ export const COMPANY_TYPES = [
 export const activateSchema = z
 	.object({
 		name: z.string().trim().min(2, "Informe o nome").max(120).optional(),
+		// e-mail da conta Asaas; vazio = e-mail do login. O Asaas não aceita
+		// e-mail já usado em outra conta dele.
+		email: z.email("E-mail inválido").max(200).optional(),
 		cpf_cnpj: z
 			.string("Informe o CPF ou CNPJ")
 			.transform(digits)
@@ -105,6 +117,18 @@ export const activateSchema = z
 			ctx.addIssue({ code: "custom", message: "Informe o tipo de empresa" });
 		}
 	});
+
+export const connectSchema = z.object({
+	api_key: z
+		.string("Cole a chave de API do Asaas")
+		.trim()
+		.min(20, "Chave de API inválida. Confira se copiou a chave inteira.")
+		.max(400, "Chave de API inválida. Confira se copiou a chave inteira.")
+		.refine(
+			(v) => !/\s/.test(v),
+			"Chave de API inválida. Confira se copiou a chave inteira.",
+		),
+});
 
 export const chargeCreateSchema = z.object({
 	appointment_id: z.uuid("Registro inválido"),
@@ -195,7 +219,11 @@ export function financeOnlineRoutes(databaseUrl: string) {
 				);
 			}
 		}
-		return c.json({ available: cfg !== null, status });
+		return c.json({
+			available: cfg !== null,
+			status,
+			mode: status === "none" ? null : b.asaasSubMode,
+		});
 	});
 
 	routes.post("/finance/online/account", async (c) => {
@@ -232,7 +260,7 @@ export function financeOnlineRoutes(databaseUrl: string) {
 				if (!u) throw new Error("usuário desapareceu");
 				const sub = await createSubaccount(cfg, b.id, {
 					name: d.name ?? u.name,
-					email: u.email,
+					email: d.email ?? u.email,
 					cpfCnpj: d.cpf_cnpj,
 					...(d.cpf_cnpj.length === 11
 						? { birthDate: d.birth_date }
@@ -255,8 +283,123 @@ export function financeOnlineRoutes(databaseUrl: string) {
 						asaasSubUpdatedAt: new Date(),
 					})
 					.where(eq(businesses.id, b.id));
+				// chave Pix aleatória: sem ela o Asaas não gera o QR Pix das
+				// cobranças. Melhor-esforço — cartão e boleto funcionam sem.
+				try {
+					await createPixKey(cfg, sub.apiKey);
+				} catch (err) {
+					console.warn(
+						"[online] chave Pix da subconta não criada:",
+						(err as Error).message,
+					);
+				}
 			});
-			return c.json({ available: true, status: "pending" }, 201);
+			return c.json(
+				{ available: true, status: "pending", mode: "subaccount" },
+				201,
+			);
+		} catch (err) {
+			if (err instanceof HttpError) {
+				return c.json({ error: err.message }, err.status);
+			}
+			/* v8 ignore next -- falha inesperada do banco: handler global (500) */
+			if (!(err instanceof AsaasError)) throw err;
+			const h = asaasHttp(err);
+			if (h.status === 422 && /e-?mail/i.test(err.message)) {
+				return c.json(
+					{
+						error: `${err.message} Informe outro e-mail no campo "E-mail da conta Asaas".`,
+						field: "email",
+					},
+					422,
+				);
+			}
+			return c.json({ error: h.error }, h.status);
+		}
+	});
+
+	/**
+	 * Conecta a conta Asaas que o profissional JÁ TEM, pela chave de API que
+	 * ele gerou com o nome "Agenva" (revogável no Asaas). A chave dá acesso à
+	 * conta inteira: fica só cifrada e nunca volta em resposta.
+	 */
+	routes.post("/finance/online/connect", async (c) => {
+		const user = await requireUser(db, c.get("authUser").uid);
+		/* v8 ignore next -- inatingível: paywall/auth retornam antes */
+		if (!user) return c.json({ error: "usuário não sincronizado" }, 403);
+		const cfg = config();
+		if (!cfg) return c.json({ error: UNAVAILABLE }, 503);
+		const raw = await c.req.json().catch(() => undefined);
+		if (raw === undefined) return c.json({ error: "Dados inválidos" }, 400);
+		const parsed = connectSchema.safeParse(raw);
+		if (!parsed.success) {
+			return c.json({ error: firstIssue(parsed.error) }, 400);
+		}
+		const key = parsed.data.api_key;
+		try {
+			await db.transaction(async (tx) => {
+				const [b] = await tx
+					.select()
+					.from(businesses)
+					.where(eq(businesses.id, user.businessId))
+					.for("update");
+				/* v8 ignore next -- business do usuário sempre existe (FK) */
+				if (!b) throw new Error("negócio desapareceu");
+				if (b.asaasSubAccountId) {
+					throw new HttpError(409, "O recebimento online já foi ativado");
+				}
+				const info = await accountInfo(cfg, key).catch((err) => {
+					if (err instanceof AsaasError && err.status === 401) {
+						throw new HttpError(
+							422,
+							"Chave de API inválida. Confira se copiou a chave inteira.",
+						);
+					}
+					throw err;
+				});
+				if (info.general !== "APPROVED") {
+					throw new HttpError(
+						422,
+						"Sua conta Asaas ainda não está aprovada. Conclua o cadastro no Asaas e tente de novo.",
+					);
+				}
+				const [u] = await tx
+					.select({ email: users.email })
+					.from(users)
+					.where(eq(users.id, user.id));
+				/* v8 ignore next -- usuário existe (requireUser) */
+				if (!u) throw new Error("usuário desapareceu");
+				const wallet = await accountWallet(cfg, key);
+				const webhookId = await registerWebhook(cfg, key, b.id, u.email);
+				// chave Pix: só cria se a conta ainda não tiver (melhor-esforço)
+				try {
+					if (!(await hasActivePixKey(cfg, key))) {
+						await createPixKey(cfg, key);
+					}
+				} catch (err) {
+					console.warn(
+						"[online] chave Pix da conta conectada não criada:",
+						(err as Error).message,
+					);
+				}
+				await tx
+					.update(businesses)
+					.set({
+						/* v8 ignore next -- o Asaas sempre devolve o id no status (sandbox 2026-12-01) */
+						asaasSubAccountId: info.id ?? "conectada",
+						asaasSubWalletId: wallet,
+						asaasSubApiKeyEnc: encryptWith(cfg.encKey, key),
+						asaasSubStatus: "approved",
+						asaasSubMode: "connected",
+						asaasSubWebhookId: webhookId,
+						asaasSubUpdatedAt: new Date(),
+					})
+					.where(eq(businesses.id, b.id));
+			});
+			return c.json(
+				{ available: true, status: "approved", mode: "connected" },
+				201,
+			);
 		} catch (err) {
 			if (err instanceof HttpError) {
 				return c.json({ error: err.message }, err.status);
@@ -266,6 +409,52 @@ export function financeOnlineRoutes(databaseUrl: string) {
 			const h = asaasHttp(err);
 			return c.json({ error: h.error }, h.status);
 		}
+	});
+
+	/**
+	 * Desconecta a conta Asaas própria: remove o webhook do Agenva da conta
+	 * e APAGA a chave guardada. Conta criada pelo Agenva não sai por aqui.
+	 */
+	routes.delete("/finance/online/account", async (c) => {
+		const user = await requireUser(db, c.get("authUser").uid);
+		/* v8 ignore next -- inatingível: paywall/auth retornam antes */
+		if (!user) return c.json({ error: "usuário não sincronizado" }, 403);
+		const cfg = config();
+		if (!cfg) return c.json({ error: UNAVAILABLE }, 503);
+		const b = await business(db, user.businessId);
+		if (b.asaasSubStatus === "none" || !b.asaasSubApiKeyEnc) {
+			return c.json({ error: "Nenhuma conta Asaas conectada" }, 409);
+		}
+		if (b.asaasSubMode !== "connected") {
+			return c.json(
+				{
+					error:
+						"Esta conta Asaas foi criada pelo Agenva e não pode ser desconectada pelo app. Fale com o suporte.",
+				},
+				409,
+			);
+		}
+		if (b.asaasSubWebhookId) {
+			try {
+				await deleteWebhook(cfg, subKey(cfg, b), b.asaasSubWebhookId);
+			} catch (err) {
+				// chave já revogada no Asaas: segue desconectando mesmo assim
+				console.warn("[online] webhook não removido:", (err as Error).message);
+			}
+		}
+		await db
+			.update(businesses)
+			.set({
+				asaasSubAccountId: null,
+				asaasSubWalletId: null,
+				asaasSubApiKeyEnc: null,
+				asaasSubStatus: "none",
+				asaasSubMode: "subaccount",
+				asaasSubWebhookId: null,
+				asaasSubUpdatedAt: new Date(),
+			})
+			.where(eq(businesses.id, b.id));
+		return c.json({ available: true, status: "none", mode: null });
 	});
 
 	routes.post("/finance/charges", async (c) => {
@@ -415,16 +604,43 @@ export function financeOnlineRoutes(databaseUrl: string) {
 		if (!uuidSchema.safeParse(id).success) {
 			return c.json({ error: "Registro inválido" }, 400);
 		}
-		const rows = await db
-			.select()
-			.from(charges)
-			.where(
-				and(
-					eq(charges.appointmentId, id),
-					eq(charges.businessId, user.businessId),
-				),
-			)
-			.orderBy(asc(charges.createdAt));
+		const list = () =>
+			db
+				.select()
+				.from(charges)
+				.where(
+					and(
+						eq(charges.appointmentId, id),
+						eq(charges.businessId, user.businessId),
+					),
+				)
+				.orderBy(asc(charges.createdAt));
+		let rows = await list();
+		// sincroniza as cobranças em aberto com o Asaas (cobre webhook que não
+		// chegou); mesma regra e idempotência do webhook
+		const cfg = config();
+		const open = rows.filter(
+			(r) => r.status === "pending" || r.status === "overdue",
+		);
+		const owner =
+			cfg && open.length > 0 ? await business(db, user.businessId) : null;
+		// conta desconectada: sem chave não sincroniza (mostra o que está gravado)
+		if (cfg && owner?.asaasSubApiKeyEnc) {
+			const key = subKey(cfg, owner);
+			for (const ch of open) {
+				try {
+					const p = await getCharge(cfg, key, ch.asaasPaymentId);
+					const event = paymentStatusToEvent(p);
+					if (event) await applyPaymentEvent(db, ch, event, p);
+				} catch (err) {
+					console.warn(
+						"[online] sincronização da cobrança falhou:",
+						(err as Error).message,
+					);
+				}
+			}
+			rows = await list();
+		}
 		return c.json({ charges: rows.map(chargeJson) });
 	});
 
@@ -448,6 +664,15 @@ export function financeOnlineRoutes(databaseUrl: string) {
 			return c.json({ error: "Só dá para cancelar cobrança em aberto" }, 409);
 		}
 		const b = await business(db, user.businessId);
+		if (!b.asaasSubApiKeyEnc) {
+			return c.json(
+				{
+					error:
+						"Recebimento online desconectado. Cancele a cobrança direto no Asaas.",
+				},
+				409,
+			);
+		}
 		try {
 			await cancelCharge(cfg, subKey(cfg, b), ch.asaasPaymentId);
 		} catch (err) {

@@ -102,6 +102,21 @@ export type NewSubaccount = {
 	province: string;
 };
 
+/** Webhook do Agenva para a conta de um negócio (criada ou conectada). */
+function webhookFor(cfg: SubaccountConfig, businessId: string, email: string) {
+	return {
+		name: "Agenva",
+		url: `${cfg.webhookUrl}/webhooks/asaas/subaccounts/${businessId}`,
+		email,
+		sendType: "SEQUENTIALLY",
+		interrupted: false,
+		enabled: true,
+		apiVersion: 3,
+		authToken: cfg.webhookToken,
+		events: SUBACCOUNT_EVENTS,
+	};
+}
+
 export async function createSubaccount(
 	cfg: SubaccountConfig,
 	businessId: string,
@@ -112,24 +127,70 @@ export async function createSubaccount(
 		cfg.rootKey,
 		"POST",
 		"/v3/accounts",
-		{
-			...data,
-			webhooks: [
-				{
-					name: "Agenva",
-					url: `${cfg.webhookUrl}/webhooks/asaas/subaccounts/${businessId}`,
-					email: data.email,
-					sendType: "SEQUENTIALLY",
-					interrupted: false,
-					enabled: true,
-					apiVersion: 3,
-					authToken: cfg.webhookToken,
-					events: SUBACCOUNT_EVENTS,
-				},
-			],
-		},
+		{ ...data, webhooks: [webhookFor(cfg, businessId, data.email)] },
 	);
 	return { id: r.id, walletId: r.walletId, apiKey: r.apiKey };
+}
+
+/**
+ * Conta Asaas JÁ EXISTENTE do profissional (chave "Agenva" que ele gerou):
+ * id e situação geral. Chave inválida → AsaasError 401.
+ */
+export async function accountInfo(cfg: SubaccountConfig, key: string) {
+	const r = await call<{ id?: string; general?: string }>(
+		cfg,
+		key,
+		"GET",
+		"/v3/myAccount/status",
+	);
+	return { id: r.id ?? null, general: r.general ?? "PENDING" };
+}
+
+/** Carteira (walletId) da conta. */
+export async function accountWallet(cfg: SubaccountConfig, key: string) {
+	const r = await call<{ data?: { id: string }[] }>(
+		cfg,
+		key,
+		"GET",
+		"/v3/wallets",
+	);
+	return r.data?.[0]?.id ?? null;
+}
+
+/** Registra o webhook do Agenva numa conta conectada; devolve o id. */
+export async function registerWebhook(
+	cfg: SubaccountConfig,
+	key: string,
+	businessId: string,
+	email: string,
+) {
+	const r = await call<{ id: string }>(
+		cfg,
+		key,
+		"POST",
+		"/v3/webhooks",
+		webhookFor(cfg, businessId, email),
+	);
+	return r.id;
+}
+
+export async function deleteWebhook(
+	cfg: SubaccountConfig,
+	key: string,
+	webhookId: string,
+) {
+	await call(cfg, key, "DELETE", `/v3/webhooks/${webhookId}`);
+}
+
+/** A conta já tem chave Pix ativa? */
+export async function hasActivePixKey(cfg: SubaccountConfig, key: string) {
+	const r = await call<{ data?: { status?: string }[] }>(
+		cfg,
+		key,
+		"GET",
+		"/v3/pix/addressKeys",
+	);
+	return (r.data ?? []).some((k) => k.status === "ACTIVE");
 }
 
 /** Situação geral da subconta: APPROVED | REJECTED | PENDING | AWAITING_… */
@@ -196,4 +257,40 @@ export async function cancelCharge(
 	paymentId: string,
 ) {
 	await call(cfg, subKey, "DELETE", `/v3/payments/${paymentId}`);
+}
+
+/**
+ * Chave Pix aleatória (EVP) na subconta. Sem chave Pix o Asaas não gera o
+ * QR Pix da cobrança (validado no sandbox em 2026-12-01).
+ */
+export async function createPixKey(cfg: SubaccountConfig, subKey: string) {
+	await call(cfg, subKey, "POST", "/v3/pix/addressKeys", { type: "EVP" });
+}
+
+export type AsaasPayment = {
+	status: string;
+	billingType?: string;
+	installmentCount?: number;
+	clientPaymentDate?: string;
+	deleted?: boolean;
+};
+
+/** Situação atual de uma cobrança da subconta (sincronização sem webhook). */
+export async function getCharge(
+	cfg: SubaccountConfig,
+	subKey: string,
+	paymentId: string,
+): Promise<AsaasPayment> {
+	return call<AsaasPayment>(cfg, subKey, "GET", `/v3/payments/${paymentId}`);
+}
+
+/** Situação da cobrança no Asaas → evento equivalente do webhook (null = nada). */
+export function paymentStatusToEvent(p: AsaasPayment): string | null {
+	if (p.deleted) return "PAYMENT_DELETED";
+	if (["RECEIVED", "CONFIRMED", "RECEIVED_IN_CASH"].includes(p.status)) {
+		return "PAYMENT_RECEIVED";
+	}
+	if (p.status === "OVERDUE") return "PAYMENT_OVERDUE";
+	if (p.status === "REFUNDED") return "PAYMENT_REFUNDED";
+	return null;
 }

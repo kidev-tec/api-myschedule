@@ -18,7 +18,7 @@ vi.mock("../../src/services/fcm.js", () => ({
 }));
 
 import { createApp } from "../../src/app.js";
-import { methodOf } from "../../src/routes/asaas-subaccount-webhook.js";
+import { methodOf } from "../../src/routes/charge-events.js";
 import { mapAccountStatus } from "../../src/routes/finance-online.js";
 import {
 	cleanup,
@@ -35,6 +35,12 @@ const asaas = {
 	seq: 0,
 	general: "PENDING",
 	failNext: null as null | { status: number; body: unknown },
+	/** situação das cobranças no Asaas (GET /v3/payments/:id) */
+	payments: {} as Record<string, Record<string, unknown>>,
+	pixFails: false,
+	/** chaves Pix já existentes na conta (GET /v3/pix/addressKeys) */
+	pixKeys: [] as { status: string }[],
+	webhookFails: false,
 };
 const realFetch = globalThis.fetch;
 vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
@@ -53,17 +59,41 @@ vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
 		return res(f.body, f.status);
 	}
 	const n = ++asaas.seq;
+	if (key.startsWith("invalida")) {
+		return res({ errors: [{ description: "chave inválida" }] }, 401);
+	}
+	if (url.pathname === "/v3/wallets")
+		return res({ data: [{ id: `wal_${n}` }] });
+	if (method === "POST" && url.pathname === "/v3/webhooks") {
+		return asaas.webhookFails
+			? res({ errors: [{ description: "Limite de webhooks atingido" }] }, 400)
+			: res({ id: `wh_${n}` });
+	}
+	if (method === "GET" && url.pathname === "/v3/pix/addressKeys") {
+		return res({ data: asaas.pixKeys });
+	}
 	if (method === "POST" && url.pathname === "/v3/accounts") {
 		return res({ id: `acc_${n}`, walletId: `w_${n}`, apiKey: `subkey_${n}` });
 	}
-	if (url.pathname === "/v3/myAccount/status")
-		return res({ general: asaas.general });
+	if (url.pathname === "/v3/myAccount/status") {
+		return res({ id: `myacc_${n}`, general: asaas.general });
+	}
 	if (method === "GET" && url.pathname === "/v3/customers")
 		return res({ data: [] });
 	if (method === "POST" && url.pathname === "/v3/customers")
 		return res({ id: `cus_${n}` });
 	if (method === "POST" && url.pathname === "/v3/payments") {
 		return res({ id: `pay_${n}`, invoiceUrl: `https://asaas.test/i/${n}` });
+	}
+	if (url.pathname === "/v3/pix/addressKeys") {
+		return asaas.pixFails
+			? res({ errors: [{ description: "Pix indisponível" }] }, 400)
+			: res({ status: "ACTIVE", type: "EVP" });
+	}
+	if (method === "GET" && url.pathname.startsWith("/v3/payments/")) {
+		const id = url.pathname.split("/").pop() as string;
+		const p = asaas.payments[id];
+		return p ? res(p) : res({ errors: [{ description: "não achei" }] }, 404);
 	}
 	if (method === "DELETE") return res({ deleted: true });
 	return res({ errors: [{ description: "rota falsa" }] }, 404);
@@ -182,6 +212,10 @@ beforeEach(() => {
 	asaas.calls = [];
 	asaas.general = "PENDING";
 	asaas.failNext = null;
+	asaas.payments = {};
+	asaas.pixFails = false;
+	asaas.pixKeys = [];
+	asaas.webhookFails = false;
 });
 
 afterAll(async () => {
@@ -197,10 +231,7 @@ describe("RF-F13 — ativar recebimento online", () => {
 		setEnv(false);
 		expect(
 			await (await req(b, "GET", "/v1/finance/online/account")).json(),
-		).toEqual({
-			available: false,
-			status: "none",
-		});
+		).toEqual({ available: false, status: "none", mode: null });
 		const r = await req(b, "POST", "/v1/finance/online/account", ACTIVATE);
 		expect(r.status).toBe(503);
 		expect(await errorOf(r)).toBe(
@@ -212,7 +243,11 @@ describe("RF-F13 — ativar recebimento online", () => {
 		const b = await setup();
 		const r = await req(b, "POST", "/v1/finance/online/account", ACTIVATE);
 		expect(r.status).toBe(201);
-		expect(await r.json()).toEqual({ available: true, status: "pending" });
+		expect(await r.json()).toEqual({
+			available: true,
+			status: "pending",
+			mode: "subaccount",
+		});
 		const call = asaas.calls[0] as Call;
 		expect(call).toMatchObject({
 			method: "POST",
@@ -274,10 +309,51 @@ describe("RF-F13 — ativar recebimento online", () => {
 			name: "Studio Ana",
 		});
 		expect(pj.status).toBe(201);
-		expect(asaas.calls.at(-1)?.body).toMatchObject({
-			companyType: "MEI",
-			name: "Studio Ana",
+		expect(
+			[...asaas.calls].reverse().find((c) => c.path === "/v3/accounts")?.body,
+		).toMatchObject({ companyType: "MEI", name: "Studio Ana" });
+	});
+
+	it("cria a chave Pix (EVP) da subconta; se falhar, ativa mesmo assim", async () => {
+		const b = await setup();
+		await req(b, "POST", "/v1/finance/online/account", ACTIVATE);
+		const pix = asaas.calls.find((c) => c.path === "/v3/pix/addressKeys");
+		expect(pix).toMatchObject({ method: "POST", body: { type: "EVP" } });
+		expect(pix?.key).toMatch(/^subkey_/);
+
+		const other = await setup();
+		asaas.pixFails = true;
+		const r = await req(other, "POST", "/v1/finance/online/account", ACTIVATE);
+		expect(r.status).toBe(201);
+	});
+
+	it("e-mail próprio da conta Asaas; e-mail já usado explica o que fazer", async () => {
+		const b = await setup();
+		asaas.failNext = {
+			status: 400,
+			body: { errors: [{ description: "O e-mail x@y.com já está em uso." }] },
+		};
+		const r1 = await req(b, "POST", "/v1/finance/online/account", ACTIVATE);
+		expect(r1.status).toBe(422);
+		expect(await r1.json()).toEqual({
+			error:
+				'O e-mail x@y.com já está em uso. Informe outro e-mail no campo "E-mail da conta Asaas".',
+			field: "email",
 		});
+		const bad = await req(b, "POST", "/v1/finance/online/account", {
+			...ACTIVATE,
+			email: "nao-e-email",
+		});
+		expect(bad.status).toBe(400);
+		expect(await errorOf(bad)).toBe("E-mail inválido");
+		const ok = await req(b, "POST", "/v1/finance/online/account", {
+			...ACTIVATE,
+			email: "studio.ana@exemplo.com",
+		});
+		expect(ok.status).toBe(201);
+		expect(
+			[...asaas.calls].reverse().find((c) => c.path === "/v3/accounts")?.body,
+		).toMatchObject({ email: "studio.ana@exemplo.com" });
 	});
 
 	it("erro do Asaas: validação vira 422 com a mensagem dele; outro vira 502", async () => {
@@ -337,6 +413,186 @@ describe("RF-F13 — ativar recebimento online", () => {
 		expect(mapAccountStatus("APPROVED")).toBe("approved");
 		expect(mapAccountStatus("REJECTED")).toBe("rejected");
 		expect(mapAccountStatus("AWAITING_ACTION_AUTHORIZATION")).toBe("pending");
+	});
+});
+
+describe("RF-F13 — conectar conta Asaas existente (chave Agenva)", () => {
+	const KEY = "$aact_chave_agenva_do_profissional_0001";
+	const connect = (b: FinBase, api_key: unknown) =>
+		req(b, "POST", "/v1/finance/online/connect", { api_key });
+
+	it("conecta: valida a chave, registra o webhook, cria Pix e guarda a chave cifrada", async () => {
+		const b = await setup();
+		asaas.general = "APPROVED";
+		const r = await connect(b, `  ${KEY}  `);
+		expect(r.status).toBe(201);
+		expect(await r.json()).toEqual({
+			available: true,
+			status: "approved",
+			mode: "connected",
+		});
+		// tudo com a chave do profissional; nada na conta raiz
+		expect(asaas.calls.every((c) => c.key === KEY)).toBe(true);
+		expect(asaas.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+			"GET /v3/myAccount/status",
+			"GET /v3/wallets",
+			"POST /v3/webhooks",
+			"GET /v3/pix/addressKeys",
+			"POST /v3/pix/addressKeys",
+		]);
+		expect(asaas.calls[2]?.body).toMatchObject({
+			name: "Agenva",
+			url: `https://api.agenva.test/webhooks/asaas/subaccounts/${b.businessId}`,
+			authToken: ENV.ASAAS_SUBACCOUNT_WEBHOOK_TOKEN,
+		});
+		const [row] = await sql<
+			{ enc: string; mode: string; wh: string; wallet: string }[]
+		>`
+      SELECT asaas_sub_api_key_enc AS enc, asaas_sub_mode AS mode,
+             asaas_sub_webhook_id AS wh, asaas_sub_wallet_id AS wallet
+      FROM businesses WHERE id = ${b.businessId}`;
+		expect(row?.enc).not.toContain("aact");
+		expect(row).toMatchObject({ mode: "connected" });
+		expect(row?.wh).toMatch(/^wh_/);
+		expect(row?.wallet).toMatch(/^wal_/);
+		expect(
+			await (await req(b, "GET", "/v1/finance/online/account")).json(),
+		).toEqual({ available: true, status: "approved", mode: "connected" });
+		// já conectada
+		expect((await connect(b, KEY)).status).toBe(409);
+	});
+
+	it("conta que já tem chave Pix não ganha outra; falha no Pix não bloqueia", async () => {
+		const b = await setup();
+		asaas.general = "APPROVED";
+		asaas.pixKeys = [{ status: "ACTIVE" }];
+		expect((await connect(b, KEY)).status).toBe(201);
+		expect(
+			asaas.calls.some(
+				(c) => c.method === "POST" && c.path === "/v3/pix/addressKeys",
+			),
+		).toBe(false);
+		const other = await setup();
+		asaas.pixKeys = [];
+		asaas.pixFails = true;
+		expect((await connect(other, KEY)).status).toBe(201);
+	});
+
+	it("chave inválida, conta não aprovada, erro do Asaas e validações", async () => {
+		const b = await setup();
+		const r1 = await connect(b, "invalida_mas_com_tamanho_suficiente");
+		expect(r1.status).toBe(422);
+		expect(await errorOf(r1)).toBe(
+			"Chave de API inválida. Confira se copiou a chave inteira.",
+		);
+		asaas.general = "AWAITING_APPROVAL";
+		const r2 = await connect(b, KEY);
+		expect(r2.status).toBe(422);
+		expect(await errorOf(r2)).toBe(
+			"Sua conta Asaas ainda não está aprovada. Conclua o cadastro no Asaas e tente de novo.",
+		);
+		asaas.general = "APPROVED";
+		asaas.webhookFails = true;
+		const r3 = await connect(b, KEY);
+		expect(r3.status).toBe(422);
+		expect(await errorOf(r3)).toBe("Limite de webhooks atingido");
+		asaas.failNext = { status: 500, body: {} };
+		expect((await connect(b, KEY)).status).toBe(502);
+		for (const bad of ["curta", "com espaço no meio da chave 123456", 123]) {
+			const r = await connect(b, bad);
+			expect(r.status).toBe(400);
+		}
+		const broken = await app.request("/v1/finance/online/connect", {
+			method: "POST",
+			headers: { "content-type": "application/json", ...b.h },
+			body: "{",
+		});
+		expect(broken.status).toBe(400);
+		// nada foi gravado
+		const [row] = await sql<{ s: string }[]>`
+      SELECT asaas_sub_status AS s FROM businesses WHERE id = ${b.businessId}`;
+		expect(row?.s).toBe("none");
+	});
+
+	it("desconectar: remove o webhook e apaga a chave; cobranças ficam como estão", async () => {
+		const b = await setup();
+		asaas.general = "APPROVED";
+		await connect(b, KEY);
+		await sql`UPDATE clients SET cpf = '98765432100' WHERE id = ${b.clientId}`;
+		const a = await appt(b, 5000, 3);
+		const { charge: ch } = await charge(b, { appointment_id: a });
+		asaas.calls = [];
+		const r = await req(b, "DELETE", "/v1/finance/online/account");
+		expect(r.status).toBe(200);
+		expect(await r.json()).toEqual({
+			available: true,
+			status: "none",
+			mode: null,
+		});
+		expect(
+			asaas.calls.map((c) => `${c.method} ${c.path.replace(/wh_\d+/, "wh")}`),
+		).toEqual(["DELETE /v3/webhooks/wh"]);
+		const [row] = await sql<{ enc: string | null; s: string; mode: string }[]>`
+      SELECT asaas_sub_api_key_enc AS enc, asaas_sub_status AS s, asaas_sub_mode AS mode
+      FROM businesses WHERE id = ${b.businessId}`;
+		expect(row).toEqual({ enc: null, s: "none", mode: "subaccount" });
+
+		// sem chave: lista sem sincronizar; cancelar pede para ir ao Asaas
+		asaas.calls = [];
+		const list = await req(b, "GET", `/v1/finance/charges?appointment_id=${a}`);
+		expect(
+			((await list.json()) as { charges: Charge[] }).charges[0]?.status,
+		).toBe("pending");
+		expect(asaas.calls).toEqual([]);
+		const cancel = await req(
+			b,
+			"DELETE",
+			`/v1/finance/charges/${ch?.id as string}`,
+		);
+		expect(cancel.status).toBe(409);
+		expect(await errorOf(cancel)).toBe(
+			"Recebimento online desconectado. Cancele a cobrança direto no Asaas.",
+		);
+		expect(await errorOf((await charge(b, { appointment_id: a })).r)).toBe(
+			"Ative o recebimento online primeiro",
+		);
+		// pode conectar de novo
+		expect((await connect(b, KEY)).status).toBe(201);
+	});
+
+	it("desconectar: chave já revogada no Asaas não impede; regras", async () => {
+		const b = await setup();
+		asaas.general = "APPROVED";
+		await connect(b, KEY);
+		asaas.failNext = {
+			status: 401,
+			body: { errors: [{ description: "revogada" }] },
+		};
+		expect((await req(b, "DELETE", "/v1/finance/online/account")).status).toBe(
+			200,
+		);
+		const again = await req(b, "DELETE", "/v1/finance/online/account");
+		expect(again.status).toBe(409);
+		expect(await errorOf(again)).toBe("Nenhuma conta Asaas conectada");
+
+		const sub = await setup();
+		await req(sub, "POST", "/v1/finance/online/account", ACTIVATE);
+		const r = await req(sub, "DELETE", "/v1/finance/online/account");
+		expect(r.status).toBe(409);
+		expect(await errorOf(r)).toBe(
+			"Esta conta Asaas foi criada pelo Agenva e não pode ser desconectada pelo app. Fale com o suporte.",
+		);
+		await sql`UPDATE businesses SET asaas_sub_webhook_id = NULL, asaas_sub_mode = 'connected' WHERE id = ${sub.businessId}`;
+		asaas.calls = [];
+		expect(
+			(await req(sub, "DELETE", "/v1/finance/online/account")).status,
+		).toBe(200);
+		expect(asaas.calls).toEqual([]);
+		setEnv(false);
+		expect((await req(b, "DELETE", "/v1/finance/online/account")).status).toBe(
+			503,
+		);
+		expect((await connect(b, KEY)).status).toBe(503);
 	});
 });
 
@@ -593,6 +849,15 @@ describe("RF-F13 — webhook das subcontas", () => {
 		const { charge: c2 } = await charge(b, { appointment_id: a2 });
 		const p2 = await paymentIdOf(c2?.id as string);
 		await hook(b.businessId, { event: "PAYMENT_OVERDUE", payment: { id: p2 } });
+		// repetido: mesma situação, sem mudança
+		expect(
+			await (
+				await hook(b.businessId, {
+					event: "PAYMENT_OVERDUE",
+					payment: { id: p2 },
+				})
+			).json(),
+		).toEqual({ ok: true, status: "overdue" });
 		expect(
 			(await sql`SELECT status FROM charges WHERE id = ${c2?.id as string}`)[0]
 				?.status,
@@ -722,6 +987,52 @@ describe("RF-F13 — webhook das subcontas", () => {
 			{ method: "POST", body: "{}" },
 		);
 		expect(noHeader.status).toBe(401);
+	});
+
+	it("listar cobranças sincroniza com o Asaas (sem webhook)", async () => {
+		const b = await setup();
+		await approved(b);
+		const a1 = await appt(b, 6000, 3);
+		const a2 = await appt(b, 5000, 4);
+		const a3 = await appt(b, 4000, 5);
+		const c1 = (await charge(b, { appointment_id: a1 })).charge as Charge;
+		const c2 = (await charge(b, { appointment_id: a2 })).charge as Charge;
+		const c3 = (await charge(b, { appointment_id: a3 })).charge as Charge;
+		asaas.payments[await paymentIdOf(c1.id)] = {
+			status: "RECEIVED",
+			billingType: "PIX",
+		};
+		asaas.payments[await paymentIdOf(c2.id)] = { status: "OVERDUE" };
+		// c3: Asaas fora do ar para ela → mantém a situação gravada
+		const list = async (appointmentId: string) =>
+			(
+				(await (
+					await req(
+						b,
+						"GET",
+						`/v1/finance/charges?appointment_id=${appointmentId}`,
+					)
+				).json()) as { charges: Charge[] }
+			).charges;
+		expect((await list(a1))[0]?.status).toBe("paid");
+		expect((await list(a1))[0]?.status).toBe("paid"); // 2ª vez: não duplica
+		const tx =
+			await sql`SELECT payment_method FROM transactions WHERE appointment_id = ${a1}`;
+		expect(tx).toEqual([{ payment_method: "pix" }]);
+		expect((await list(a2))[0]?.status).toBe("overdue");
+		expect((await list(a3))[0]?.status).toBe("pending");
+
+		asaas.payments[await paymentIdOf(c3.id)] = {
+			status: "PENDING",
+			deleted: true,
+		};
+		expect((await list(a3))[0]?.status).toBe("canceled");
+		// pendente no Asaas: nada muda
+		const a4 = await appt(b, 3000, 6);
+		const c4 = (await charge(b, { appointment_id: a4 })).charge as Charge;
+		asaas.payments[await paymentIdOf(c4.id)] = { status: "PENDING" };
+		expect((await list(a4))[0]?.status).toBe("pending");
+		expect(c3.id).toBeTruthy();
 	});
 
 	it("methodOf", () => {
