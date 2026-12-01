@@ -144,17 +144,20 @@ export function schoolRoutes(databaseUrl: string) {
 			});
 		}
 
-		// renovação de trial: base = max(now, trial atual) pra acumular dias
+		// modo cortesia (fix R2 PR#66): grava 'pilot' — acesso liberado por
+		// decisão admin. 'trial' era fail-closed no paywall novo → no-op
+		// silencioso (200 "renovado", usuário continuava bloqueado).
+		// base = max(now, fim atual) pra acumular dias
 		const base =
 			biz.trialEndsAt && biz.trialEndsAt > now ? biz.trialEndsAt : now;
 		const newEnds = new Date(base.getTime() + days * 86_400_000);
 		await db
 			.update(businesses)
-			.set({ subscriptionStatus: "trial", trialEndsAt: newEnds })
+			.set({ subscriptionStatus: "pilot", trialEndsAt: newEnds })
 			.where(eq(businesses.id, biz.id));
 		return c.json({
 			ok: true,
-			subscription_status: "trial",
+			subscription_status: "pilot",
 			trial_ends_at: newEnds.toISOString(),
 		});
 	});
