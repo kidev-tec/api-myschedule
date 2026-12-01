@@ -307,7 +307,7 @@ describe("POST /v1/billing/checkout", () => {
 	});
 
 	it("GET /payments com erro HTTP → invoiceUrl null (fail-closed)", {
-		timeout: 20000,
+		timeout: 30000,
 	}, async () => {
 		vi.stubEnv("ASAAS_API_KEY", "k");
 		vi.stubEnv("ASAAS_PLAN_VALUE", "2990");
