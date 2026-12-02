@@ -312,11 +312,13 @@ describe("GET /v1/admin/tenants", () => {
 		const json = (await res.json()) as {
 			items: { id: string; created_at: string }[];
 		};
-		const sorted = [...json.items].sort((a, b) => {
-			const d = b.created_at.localeCompare(a.created_at);
-			return d !== 0 ? d : b.id.localeCompare(a.id);
-		});
-		expect(json.items.map((i) => i.id)).toEqual(sorted.map((i) => i.id));
+		const ids = json.items.map((i) => i.id);
+		// O JSON traz created_at em milissegundos e o banco ordena em
+		// microssegundos: a ordem esperada vem do próprio Postgres.
+		const rows = await sqlx<{ id: string }[]>`
+			SELECT id FROM businesses WHERE id = ANY(${ids}::uuid[])
+			ORDER BY created_at DESC, id DESC`;
+		expect(ids).toEqual(rows.map((r) => r.id));
 	});
 });
 
