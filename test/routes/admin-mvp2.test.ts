@@ -135,6 +135,11 @@ async function cleanup(f: Fix) {
 }
 
 let f: Fix | undefined;
+
+function fx(): Fix {
+	if (!f) throw new Error("fixture não criada");
+	return f;
+}
 afterEach(async () => {
 	if (f) await cleanup(f);
 	f = undefined;
@@ -149,16 +154,18 @@ afterAll(async () => {
 describe("GET /v1/admin/users (RF-01)", () => {
 	it("owner comum → 403 Acesso restrito", async () => {
 		f = await fixture();
+		const fix = fx();
 		const res = await app.request("/v1/admin/users", {
-			headers: authedAs(f.ownerToken),
+			headers: authedAs(fix.ownerToken),
 		});
 		expect(res.status).toBe(403);
 	});
 
 	it("admin: lista usuários, exclui business interno, traz estabelecimento", async () => {
 		f = await fixture();
+		const fix = fx();
 		const res = await app.request("/v1/admin/users?page=1&page_size=50", {
-			headers: authedAs(f.adminToken),
+			headers: authedAs(fix.adminToken),
 		});
 		expect(res.status).toBe(200);
 		const json = (await res.json()) as {
@@ -167,17 +174,18 @@ describe("GET /v1/admin/users (RF-01)", () => {
 		};
 		const emails = json.items.map((i) => i.email);
 		// usuários do tenant criados pelo fixture aparecem, admin interno não
-		expect(emails).toContain(`${f.ownerToken}@t.com`);
-		expect(emails).toContain(`${f.ownerToken}-b@t.com`);
-		expect(emails).not.toContain(`${f.adminToken}@t.com`);
-		const owner = json.items.find((i) => i.email === `${f.ownerToken}@t.com`);
+		expect(emails).toContain(`${fix.ownerToken}@t.com`);
+		expect(emails).toContain(`${fix.ownerToken}-b@t.com`);
+		expect(emails).not.toContain(`${fix.adminToken}@t.com`);
+		const owner = json.items.find((i) => i.email === `${fix.ownerToken}@t.com`);
 		expect(owner?.business_name).toBe("Studio MVP2");
 		expect(owner?.role).toBe("owner");
 	});
 
 	it("busca por nome encontra; paginação inválida → 400", async () => {
 		f = await fixture();
-		const h = authedAs(f.adminToken);
+		const fix = fx();
+		const h = authedAs(fix.adminToken);
 		const found = await app.request(
 			`/v1/admin/users?q=${encodeURIComponent("Dono Studio")}`,
 			{ headers: h },
@@ -194,16 +202,18 @@ describe("GET /v1/admin/users (RF-01)", () => {
 describe("GET /v1/admin/subscribers (RF-02)", () => {
 	it("owner comum → 403", async () => {
 		f = await fixture();
+		const fix = fx();
 		const res = await app.request("/v1/admin/subscribers", {
-			headers: authedAs(f.ownerToken),
+			headers: authedAs(fix.ownerToken),
 		});
 		expect(res.status).toBe(403);
 	});
 
 	it("admin: lista assinaturas com business, filtro por status", async () => {
 		f = await fixture();
+		const fix = fx();
 		const res = await app.request("/v1/admin/subscribers?status=active", {
-			headers: authedAs(f.adminToken),
+			headers: authedAs(fix.adminToken),
 		});
 		expect(res.status).toBe(200);
 		const json = (await res.json()) as {
@@ -217,7 +227,7 @@ describe("GET /v1/admin/subscribers (RF-02)", () => {
 		};
 		expect(json.items.length).toBe(1);
 		expect(json.items[0]!.business_name).toBe("Barber MVP2");
-		expect(json.items[0]!.external_id).toBe(`sub-${f.adminToken}`);
+		expect(json.items[0]!.external_id).toBe(`sub-${fix.adminToken}`);
 		expect(json.items[0]!.status).toBe("active");
 		expect(json.items[0]!.platform).toBe("asaas");
 	});
@@ -226,17 +236,19 @@ describe("GET /v1/admin/subscribers (RF-02)", () => {
 describe("GET /v1/admin/professional-links (RF-04)", () => {
 	it("owner comum → 403", async () => {
 		f = await fixture();
+		const fix = fx();
 		const res = await app.request("/v1/admin/professional-links", {
-			headers: authedAs(f.ownerToken),
+			headers: authedAs(fix.ownerToken),
 		});
 		expect(res.status).toBe(403);
 	});
 
 	it("admin: lista vínculo com profissional e estabelecimento; business_id inválido → 400", async () => {
 		f = await fixture();
-		const h = authedAs(f.adminToken);
+		const fix = fx();
+		const h = authedAs(fix.adminToken);
 		const res = await app.request(
-			`/v1/admin/professional-links?business_id=${f.secondId}`,
+			`/v1/admin/professional-links?business_id=${fix.secondId}`,
 			{ headers: h },
 		);
 		expect(res.status).toBe(200);
