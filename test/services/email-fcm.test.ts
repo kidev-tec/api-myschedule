@@ -27,11 +27,7 @@ vi.mock("firebase-admin/messaging", () => ({
 	getMessaging: () => ({ send: sendMock }),
 }));
 
-import {
-	sendEmail,
-	trialEndingEmail,
-	welcomeEmail,
-} from "../../src/services/email.js";
+import { sendEmail, welcomeEmail } from "../../src/services/email.js";
 import { sendToUser } from "../../src/services/fcm.js";
 
 const DATABASE_URL =
@@ -135,11 +131,7 @@ describe("email adapter", () => {
 	it("templates personalizados com nome do negócio", () => {
 		const w = welcomeEmail("Studio Bella");
 		expect(w.subject).toContain("Studio Bella");
-		const t = trialEndingEmail("Studio Bella", 2);
-		expect(t.subject).toContain("2 dias");
-		const t1 = trialEndingEmail("Studio Bella", 1);
-		expect(t1.subject).toContain("1 dia");
-		expect(t1.subject).not.toContain("dias de teste, Studio Bella! faltam");
+		expect(w.html).not.toContain("teste"); // trial extinto (SPEC v1.0.0)
 	});
 });
 
@@ -224,13 +216,5 @@ describe("fcm.sendToUser catch global (linha 74)", () => {
 		} finally {
 			spy.mockRestore();
 		}
-	});
-});
-
-describe("trialEndingEmail daysLeft <= 0", () => {
-	it("template de teste encerrado", () => {
-		const t = trialEndingEmail("Studio X", 0);
-		expect(t.subject).toContain("terminou");
-		expect(t.html).toContain("terminou");
 	});
 });

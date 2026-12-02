@@ -17,14 +17,14 @@ vi.mock("firebase-admin/app", () => ({
 	getApps: vi.fn(() => [{} as never]),
 }));
 
-import { createApp } from "../../src/app.js";
+import { createAppActive } from "../setup/active-sync.js";
 
 const DATABASE_URL =
 	process.env.TEST_DATABASE_URL ??
 	"postgres://postgres:dev@localhost:5433/minha_agenda_dev";
 
 const sql = postgres(DATABASE_URL);
-const app = createApp({
+const app = createAppActive({
 	databaseUrl: DATABASE_URL,
 	firebaseProjectId: "test-project",
 });
@@ -939,31 +939,39 @@ describe("/v1/clients", () => {
 		).toBe(404);
 	});
 
-	it("paywall: trial vencido → 402 em POST, GET livre, 404 sem user", async () => {
+	it("paywall: bloqueado → 402 em POST com hint CP-3, GET livre, 404 sem user", async () => {
 		const h = authed(uid());
 		await createdUser(h);
 
-		// vence o trial do business desse user direto no banco de teste
+		// bloqueia o business desse user direto no banco de teste
+		// (novo usuário pós-fim-da-gratuidade nasce 'incomplete')
 		const fbUid = h.Authorization.slice(7);
 		const meRow =
 			await sql`select business_id from users where firebase_uid = ${fbUid}`;
 		const bizId = meRow[0]?.business_id as string;
-		await sql`update businesses set subscription_status = 'trial', trial_ends_at = now() - interval '1 second' where id = ${bizId}`;
+		await sql`update businesses set subscription_status = 'incomplete', trial_ends_at = null where id = ${bizId}`;
 
 		// GET continua livre
 		expect((await app.request("/v1/services", { headers: h })).status).toBe(
 			200,
 		);
-		// POST bloqueado com 402
+		// POST bloqueado com 402 + hint CP-3 (copy canônica da SPEC)
 		const post = await app.request("/v1/services", {
 			method: "POST",
 			headers: { "content-type": "application/json", ...h },
 			body: JSON.stringify({ name: "X", duration_min: 30, price_cents: 0 }),
 		});
 		expect(post.status).toBe(402);
-		expect(((await post.json()) as { error: string }).error).toBe(
-			"assinatura necessária",
+		const postBody = (await post.json()) as {
+			error: string;
+			hint: string;
+			subscription_status: string;
+		};
+		expect(postBody.error).toBe("assinatura necessária");
+		expect(postBody.hint).toBe(
+			"Assine para usar o AGENVA — R$ 29,90/mês, preço promocional de lançamento.",
 		);
+		expect(postBody.subscription_status).toBe("incomplete");
 		// PATCH também
 		expect(
 			(
@@ -987,6 +995,18 @@ describe("/v1/clients", () => {
 			).status,
 		).toBe(201);
 
+		// pilot (grupo piloto) também escreve
+		await sql`update businesses set subscription_status = 'pilot' where id = ${bizId}`;
+		expect(
+			(
+				await app.request("/v1/services", {
+					method: "POST",
+					headers: { "content-type": "application/json", ...h },
+					body: JSON.stringify({ name: "Y", duration_min: 30, price_cents: 0 }),
+				})
+			).status,
+		).toBe(201);
+
 		// canceled → 402
 		await sql`update businesses set subscription_status = 'canceled' where id = ${bizId}`;
 		expect(
@@ -995,6 +1015,18 @@ describe("/v1/clients", () => {
 					method: "POST",
 					headers: { "content-type": "application/json", ...h },
 					body: JSON.stringify({ name: "Y", phone: "14999990000" }),
+				})
+			).status,
+		).toBe(402);
+
+		// trial LEGADO → 402 (fail-closed, trial extinto)
+		await sql`update businesses set subscription_status = 'trial', trial_ends_at = now() + interval '30 days' where id = ${bizId}`;
+		expect(
+			(
+				await app.request("/v1/services", {
+					method: "POST",
+					headers: { "content-type": "application/json", ...h },
+					body: JSON.stringify({ name: "Z", duration_min: 30, price_cents: 0 }),
 				})
 			).status,
 		).toBe(402);

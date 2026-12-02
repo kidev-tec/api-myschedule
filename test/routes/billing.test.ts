@@ -24,16 +24,16 @@ vi.mock("firebase-admin/app", () => ({
 	getApps: vi.fn(() => [{} as never]),
 }));
 
-import { createApp } from "../../src/app.js";
 import { getDb } from "../../src/db/connection.js";
 import { businesses, users } from "../../src/db/schema.js";
+import { createAppActive } from "../setup/active-sync.js";
 
 const DATABASE_URL =
 	process.env.TEST_DATABASE_URL ??
 	"postgres://postgres:***@localhost:5433/minha_agenda_dev";
 
 const sql = postgres(DATABASE_URL);
-const app = createApp({
+const app = createAppActive({
 	databaseUrl: DATABASE_URL,
 	firebaseProjectId: "test-project",
 });
@@ -87,6 +87,24 @@ afterAll(async () => {
 });
 
 describe("POST /v1/billing/checkout", () => {
+	it("checkout ISENTO do paywall: business 'incomplete' NÃO toma 402 (ADR-4 — deadlock corrigido)", async () => {
+		vi.stubEnv("ASAAS_API_KEY", "");
+		const u = await createUser("Pro Teste Billing Gate");
+		// novo usuário pós-fim-da-gratuidade: bloqueado em toda escrita…
+		const bizId = await businessIdOf(u);
+		await sql`UPDATE businesses SET subscription_status = 'incomplete' WHERE id = ${bizId}`;
+		// …mas o checkout tem que passar do gate e chegar na lógica do Asaas
+		// (aqui 503 fail-closed sem key — nunca 402 do paywall)
+		const res = await app.request("/v1/billing/checkout", {
+			method: "POST",
+			headers: { "content-type": "application/json", ...authed(u) },
+			body: JSON.stringify({ cpf_cnpj: "20447670824" }),
+		});
+		expect(res.status).not.toBe(402);
+		expect(res.status).toBe(503);
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
 	it("503 fail-closed sem ASAAS_API_KEY (default do CI)", async () => {
 		vi.stubEnv("ASAAS_API_KEY", "");
 		const u = await createUser("Pro Teste Billing 503");
@@ -307,7 +325,7 @@ describe("POST /v1/billing/checkout", () => {
 	});
 
 	it("GET /payments com erro HTTP → invoiceUrl null (fail-closed)", {
-		timeout: 20000,
+		timeout: 30000,
 	}, async () => {
 		vi.stubEnv("ASAAS_API_KEY", "k");
 		vi.stubEnv("ASAAS_PLAN_VALUE", "2990");

@@ -2,7 +2,7 @@
  * Rotas de infraestrutura 2026-09-16:
  * - POST/DELETE /devices — registro de token FCM (auth obrigatória)
  * - GET  /businesses/:slug/logo — logo pública (sem auth; app + link de agendamento)
- * - POST /internal/trial-reminders — lembretes de trial por email (header secreto)
+ * - POST /internal/appointment-reminders — lembretes de compromisso (F2)
  */
 
 import { and, eq, gt, lte, sql } from "drizzle-orm";
@@ -16,7 +16,6 @@ import {
 	services,
 	users,
 } from "../db/schema.js";
-import { sendEmail, trialEndingEmail } from "../services/email.js";
 import { notify } from "../services/notify.js";
 import type { AppEnv } from "../types.js";
 
@@ -100,68 +99,21 @@ export function logoRoutes(databaseUrl: string) {
 }
 
 /**
- * Lembrete de trial terminando (chamado por cron externo 1x/dia).
+ * Rotas internas (chamadas por cron externo).
  * Proteção: header x-internal-key === INTERNAL_KEY (401 errado/ausente;
  * 503 se INTERNAL_KEY não configurado — fail-closed).
+ *
+ * A rota de lembretes de trial foi extinta com o fim da gratuidade (SPEC
+ * sem trial, nada a lembrar. O cron externo deve ser desligado no deploy.
  */
 export function internalRoutes(databaseUrl: string) {
 	const db: Db = getDb(databaseUrl);
 	const routes = new Hono<AppEnv>();
 
-	routes.post("/internal/trial-reminders", async (c) => {
-		const expected = process.env.INTERNAL_KEY;
-		if (!expected) {
-			return c.json({ error: "INTERNAL_KEY não configurada" }, 503);
-		}
-		if (c.req.header("x-internal-key") !== expected) {
-			return c.json({ error: "não autorizado" }, 401);
-		}
-
-		const now = new Date();
-		const in3Days = new Date(now.getTime() + 3 * 86_400_000);
-		// trial termina entre agora e 3 dias; ainda não lembrou hoje
-		const rows = await db
-			.select()
-			.from(businesses)
-			.where(
-				and(
-					eq(businesses.subscriptionStatus, "trial"),
-					gt(businesses.trialEndsAt, now),
-					lte(businesses.trialEndsAt, in3Days),
-					sql`(${businesses.trialReminderSentAt} IS NULL OR ${businesses.trialReminderSentAt} < now() - interval '20 hours')`,
-				),
-			);
-
-		let sent = 0;
-		for (const biz of rows) {
-			/* v8 ignore next -- query filtra trial_ends_at > now(), nunca null aqui */
-			const daysLeft = Math.ceil(
-				(biz.trialEndsAt!.getTime() - now.getTime()) / 86_400_000,
-			);
-			const owner = (
-				await db
-					.select()
-					.from(users)
-					.where(eq(users.businessId, biz.id))
-					.limit(1)
-			)[0];
-			/* v8 ignore next -- todo business nasce com owner (sync) */
-			if (!owner) continue;
-			const payload = trialEndingEmail(biz.name, daysLeft);
-			await sendEmail({ ...payload, to: owner.email });
-			await db
-				.update(businesses)
-				.set({ trialReminderSentAt: now })
-				.where(eq(businesses.id, biz.id));
-			sent++;
-		}
-		return c.json({ sent, checked: rows.length });
-	});
-
 	/**
 	 * POST /internal/appointment-reminders — lembrete de compromisso (F2).
 	 *
-	 * Mesmo contrato do trial-reminders: header x-internal-key, chamado por
+	 * Mesmo contrato das rotas internas: header x-internal-key, chamado por
 	 * job externo (cron do servidor chama a cada 30 min). Varre appointments
 	 * confirmados/pending que começam entre agora e 24h, cujo lembrete ainda
 	 * não foi enviado, e manda push pro prestador via FCM.

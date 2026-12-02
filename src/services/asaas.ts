@@ -4,7 +4,7 @@
  * O app NUNCA fala com o Asaas direto: a chave fica no .env do servidor.
  * Sandbox em desenvolvimento (ASAAS_BASE_URL), produção troca só env.
  * Sem ASAAS_API_KEY no ambiente → configured=false → rota de checkout
- * responde 503 fail-closed (mesma filosofia do trial-reminders).
+ * responde 503 fail-closed (mesma filosofia das rotas internas).
  *
  * Testes SEMPRE mockam o fetch — nunca chamam o sandbox real.
  */

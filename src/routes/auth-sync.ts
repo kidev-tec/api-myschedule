@@ -3,7 +3,8 @@
  *
  * Chamado pelo app no 1º login (e a cada login para refresh do perfil).
  * Fluxo: middleware já validou o ID token → aqui fazemos upsert por
- * firebase_uid. Se o usuário é novo, cria também o business (trial 15 dias)
+ * firebase_uid. Se o usuário é novo, cria também o business com status
+ * 'incomplete' (fim da gratuidade — SPEC v1.0.0)
  * — o MVP trata 1 profissional = 1 business (multi-profissional no mesmo
  * business entra em F2 via convite).
  *
@@ -16,8 +17,11 @@ import { getDb } from "../db/connection.js";
 import {
 	appointments,
 	businesses,
+	cashSessions,
+	charges,
 	clients,
 	deviceTokens,
+	financialGoals,
 	loyaltyCards,
 	loyaltyPrograms,
 	messageTemplates,
@@ -104,8 +108,6 @@ export function authSyncRoutes(databaseUrl: string) {
 			const slugBase = slugify(name);
 			// uid completo (128 chars) garante unicidade mesmo com nomes iguais
 			const slug = `${slugBase}-${authUser.uid.toLowerCase()}`.slice(0, 80);
-			const trialEnds = new Date();
-			trialEnds.setDate(trialEnds.getDate() + 15);
 
 			// Índice 0004 (nome+segmento): no 1º sync o segmento é o default
 			// 'beauty'. Se já existir homônimo, sufixa o uid (app renomeia no
@@ -131,8 +133,9 @@ export function authSyncRoutes(databaseUrl: string) {
 						name: bizName,
 						slug,
 						...(syncSegment ? { businessType: syncSegment } : {}),
-						subscriptionStatus: "trial",
-						trialEndsAt: trialEnds,
+						// fim da gratuidade (SPEC v1.0.0): novo usuário nasce
+						// 'incomplete' — sem trial, sem trialEndsAt (NULL)
+						subscriptionStatus: "incomplete",
 					})
 					.returning()
 			).at(0);
@@ -181,12 +184,21 @@ export function authSyncRoutes(databaseUrl: string) {
 
 		await db.transaction(async (tx) => {
 			// ordem FK: netos → filhos → business/user por último
+			// 0031: cobranças (→ appointments/transactions) primeiro
+			await tx.delete(charges).where(eq(charges.businessId, me.businessId));
 			await tx
 				.delete(appointments)
 				.where(eq(appointments.businessId, me.businessId));
 			await tx
 				.delete(transactions)
 				.where(eq(transactions.businessId, me.businessId));
+			await tx
+				.delete(financialGoals)
+				.where(eq(financialGoals.businessId, me.businessId));
+			// 0028: caixas (opened_by → users) antes do usuário
+			await tx
+				.delete(cashSessions)
+				.where(eq(cashSessions.businessId, me.businessId));
 			await tx
 				.delete(loyaltyCards)
 				.where(

@@ -17,15 +17,15 @@ vi.mock("firebase-admin/app", () => ({
 	getApps: vi.fn(() => [{} as never]),
 }));
 
-import { createApp } from "../../src/app.js";
 import { overlaps } from "../../src/domain/booking.js";
+import { createAppActive } from "../setup/active-sync.js";
 
 const DATABASE_URL =
 	process.env.TEST_DATABASE_URL ??
 	"postgres://postgres:dev@localhost:5433/minha_agenda_dev";
 
 const sql = postgres(DATABASE_URL);
-const app = createApp({
+const app = createAppActive({
 	databaseUrl: DATABASE_URL,
 	firebaseProjectId: "test-project",
 });
@@ -72,7 +72,7 @@ afterAll(async () => {
 });
 
 describe("POST /v1/auth/sync (Postgres real)", () => {
-	it("cria business + user no 1º sync (201), com trial de 15 dias", async () => {
+	it("cria business + user no 1º sync (201), status 'incomplete' sem trial_ends_at (fim da gratuidade)", async () => {
 		const h = authed(uid());
 		const res = await syncUser(h, "Pro Teste Primeiro");
 		expect(res.status).toBe(201);
@@ -81,16 +81,12 @@ describe("POST /v1/auth/sync (Postgres real)", () => {
 			business: {
 				slug: string;
 				subscriptionStatus: string;
-				trialEndsAt: string;
+				trialEndsAt: string | null;
 			};
 		};
 		expect(body.user.role).toBe("owner");
-		expect(body.business.subscriptionStatus).toBe("trial");
-		const trialDays =
-			(new Date(body.business.trialEndsAt).getTime() - Date.now()) /
-			(1000 * 60 * 60 * 24);
-		expect(trialDays).toBeGreaterThan(14);
-		expect(trialDays).toBeLessThan(16);
+		expect(body.business.subscriptionStatus).toBe("incomplete");
+		expect(body.business.trialEndsAt).toBeNull();
 		expect(body.business.slug).toMatch(/^pro-teste-primeiro-/);
 	});
 

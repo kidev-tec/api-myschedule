@@ -5,14 +5,26 @@
 
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
+import {
+	requirePlatformAdminFactory,
+	requireTenantActiveFactory,
+} from "./middleware/admin-guard.js";
 import { firebaseAuthMiddleware } from "./middleware/auth.js";
 import { requireWritableFactory } from "./middleware/paywall.js";
+import { adminRoutes } from "./routes/admin.js";
 import { appointmentRoutes } from "./routes/appointments.js";
+import { asaasSubaccountWebhookRoutes } from "./routes/asaas-subaccount-webhook.js";
 import { asaasWebhookRoutes } from "./routes/asaas-webhook.js";
 import { authSyncRoutes } from "./routes/auth-sync.js";
 import { billingRoutes } from "./routes/billing.js";
 import { clientsRoutes } from "./routes/clients.js";
 import { docsRoutes } from "./routes/docs.js";
+import { financeRoutes } from "./routes/finance.js";
+import { financeCashRoutes } from "./routes/finance-cash.js";
+import { financeCashflowRoutes } from "./routes/finance-cashflow.js";
+import { financeExpenseRoutes } from "./routes/finance-expenses.js";
+import { financeOnlineRoutes } from "./routes/finance-online.js";
+import { financeReportRoutes } from "./routes/finance-reports.js";
 import { gcalRoutes } from "./routes/gcal.js";
 import {
 	deviceRoutes,
@@ -63,7 +75,19 @@ export function createApp(opts: {
 		)(c as never, next);
 	});
 
-	// Paywall (RF-14): trial vencido/canceled → 402 em tudo que escreve.
+	// Admin MVP (SPEC-admin): guard platform_admin ANTES do paywall/tenant-guard;
+	// /v1/admin/* escapa do paywall comercial e do bloqueio de suspensão.
+	const requirePlatformAdmin = requirePlatformAdminFactory(opts.databaseUrl);
+	app.use("/v1/admin/*", (c, next) => requirePlatformAdmin(c as never, next));
+	app.route("/v1/admin", adminRoutes(opts.databaseUrl));
+
+	// Suspensão (SPEC-admin decisões #5): toda /v1/* autenticada não-admin
+	// verifica businesses.suspended_at. Usuário sem espelho no Postgres passa
+	// (permite POST /v1/auth/sync criar 1º acesso).
+	const requireTenantActive = requireTenantActiveFactory(opts.databaseUrl);
+	app.use("/v1/*", (c, next) => requireTenantActive(c as never, next));
+
+	// Paywall (RF-14): sem assinatura → 402 em tudo que escreve.
 	// GET /me, /services, /clients etc. continuam abertos (leitura livre);
 	// auth-sync é idempotente e precisa sempre passar.
 	const requireWritable = requireWritableFactory(opts.databaseUrl);
@@ -83,6 +107,13 @@ export function createApp(opts: {
 		// marcar notificação como lida não é escrita do negócio: o sino
 		// segue funcionando com a conta vencida
 		"/v1/notifications",
+		// ADR-4 (SPEC v1.0.0): billing é isento do gate — quem precisa pagar
+		// é justamente quem está bloqueado; sem isso o checkout devolve 402
+		// e o fluxo pago é impossível (deadlock do fim da gratuidade).
+		"/v1/billing",
+		// ADR-9: registro de token FCM não é escrita de negócio — sem isenção,
+		// o login de quem não paga gera 402/banner espúrio no /devices.
+		"/v1/devices",
 	];
 	app.use("/v1/*", async (c, next) => {
 		if (
@@ -105,6 +136,13 @@ export function createApp(opts: {
 	app.route("/v1", notificationRoutes(opts.databaseUrl));
 	// 0026: vínculos agregador ↔ profissional
 	app.route("/v1", professionalLinkRoutes(opts.databaseUrl));
+	// módulo de finanças (.planning/financas) — escrita sujeita ao paywall
+	app.route("/v1", financeRoutes(opts.databaseUrl));
+	app.route("/v1", financeExpenseRoutes(opts.databaseUrl));
+	app.route("/v1", financeCashRoutes(opts.databaseUrl));
+	app.route("/v1", financeReportRoutes(opts.databaseUrl));
+	app.route("/v1", financeCashflowRoutes(opts.databaseUrl));
+	app.route("/v1", financeOnlineRoutes(opts.databaseUrl));
 	app.route("/v1/appointments", appointmentRoutes(opts.databaseUrl));
 
 	// Logo pública (sem auth — o link de agendamento usa) + rotas internas
@@ -112,13 +150,15 @@ export function createApp(opts: {
 	app.route("/v1", internalRoutes(opts.databaseUrl));
 	app.route("/v1", schoolRoutes(opts.databaseUrl));
 
-	// Billing Asaas (RF-14) — checkout authed + writable (paywall naturalmente
-	// deixa trial ativo passar; a rota é de ESCRITA no banco por natureza)
+	// Billing Asaas (RF-14) — checkout authed, ISENTO do gate de escrita
+	// (ADR-4: quem precisa pagar é quem está bloqueado — ver readOnlyPaths)
 	app.route("/v1", billingRoutes(opts.databaseUrl));
 
 	// Webhook do Asaas — público (Asaas não tem Firebase), raiz fora do /v1.
 	// Autenticado pelo header asaas-access-token (não pelo middleware Firebase).
 	app.route("/", asaasWebhookRoutes(opts.databaseUrl));
+	// F5: webhook das subcontas (recebimento online) — público, token próprio
+	app.route("/", asaasSubaccountWebhookRoutes(opts.databaseUrl));
 
 	// RF-07 — link público (sem Firebase auth; rotas /p/*)
 	app.route("/", publicBookingRoutes(opts.databaseUrl));

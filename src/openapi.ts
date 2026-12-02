@@ -15,7 +15,8 @@ export const openApiSpec = {
 			"API do AGENVA — agendamento para prestadores de serviço " +
 			"(beleza, saúde, etc). Autenticação via Firebase ID token " +
 			"(Authorization: Bearer). Paywall: rotas de escrita exigem assinatura " +
-			"trial/active (402 quando expira). Link público /p/:slug é anônimo.",
+			"active/pilot (402 para incomplete/canceled/past_due; trial extinto). " +
+			"Link público /p/:slug é anônimo.",
 		contact: {
 			name: "Rafael Zendron",
 			url: "https://github.com/pianolouvorja",
@@ -28,6 +29,11 @@ export const openApiSpec = {
 		{ name: "Services", description: "Catálogo de serviços do prestador" },
 		{ name: "Clients", description: "Clientes do prestador" },
 		{ name: "Appointments", description: "Agenda do prestador" },
+		{
+			name: "Finanças",
+			description:
+				"Recebimentos, contas a receber, despesas, caixa diário, relatórios e metas",
+		},
 		{ name: "WorkingHours", description: "Horário de funcionamento" },
 		{
 			name: "PublicBooking",
@@ -67,9 +73,17 @@ export const openApiSpec = {
 					businessType: { type: "string", enum: ["beauty", "health", "other"] },
 					subscriptionStatus: {
 						type: "string",
-						enum: ["trial", "active", "canceled", "past_due"],
+						enum: ["active", "pilot", "incomplete", "canceled", "past_due"],
+						description:
+							"active: pagou · pilot: grupo piloto (acesso liberado) · " +
+							"incomplete: novo usuário, ainda sem assinatura · " +
+							"canceled/past_due: assinatura encerrada/inadimplente",
 					},
-					trialEndsAt: { type: "string", format: "date-time" },
+					trialEndsAt: {
+						type: ["string", "null"],
+						format: "date-time",
+						description: "Coluna legada (trial extinto) — sempre ignorada.",
+					},
 					gcalConnected: {
 						type: "boolean",
 						description:
@@ -184,7 +198,7 @@ export const openApiSpec = {
 				summary: "Cria ou reconhece o business do usuário Firebase",
 				description:
 					"Idempotente. Primeira chamada cria business (slug único = nome-uid) + user " +
-					"com trial de 30 dias; seguintes retornam o existente. Chamado pelo app " +
+					"com status 'incomplete' (sem trial — fim da gratuidade); seguintes retornam o existente. Chamado pelo app " +
 					"logo após o login (Google ou e-mail).",
 				responses: {
 					"200": { description: "Usuário + business" },
@@ -456,7 +470,8 @@ export const openApiSpec = {
 				description:
 					"Mudanças disparam WhatsApp ao cliente e, se o prestador conectou o " +
 					"Google Calendar, espelham o evento (criar/atualizar/remover — RF-08). " +
-					"Falha de Calendar NUNCA falha o PATCH (fire-and-forget).",
+					"Falha de Calendar NUNCA falha o PATCH (fire-and-forget). " +
+					"price_cents (0027): valor do atendimento — nunca abaixo do já recebido; pago → 422.",
 				parameters: [
 					{
 						name: "id",
@@ -469,6 +484,458 @@ export const openApiSpec = {
 					"200": { description: "Atualizado" },
 					"404": { description: "Não encontrado" },
 					"402": { description: "Paywall" },
+				},
+			},
+		},
+		"/v1/finance/appointments/{id}": {
+			get: {
+				tags: ["Finanças"],
+				summary: "Valor, recebimentos e situação da cobrança do agendamento",
+				description:
+					"Situação derivada do livro-caixa: none (sem valor) | open | partial | paid. " +
+					"Recebimentos estornados aparecem com voided_at e não somam.",
+				parameters: [
+					{
+						name: "id",
+						in: "path",
+						required: true,
+						schema: { type: "string", format: "uuid" },
+					},
+				],
+				responses: {
+					"200": {
+						description:
+							"price_cents, paid_cents, balance_cents, payment_status, payments[]",
+					},
+					"404": { description: "Não encontrado" },
+				},
+			},
+		},
+		"/v1/finance/payments": {
+			post: {
+				tags: ["Finanças"],
+				summary: "Registra recebimento (sinal, parcial, quitação ou avulso)",
+				description:
+					"Body: appointment_id?, client_id?, amount_cents (>0), payment_method " +
+					"(pix|cash|debit|credit|payment_link|other), installments? (1–12, só crédito), " +
+					"occurred_at?, notes? (≤500). Nunca ultrapassa o saldo (422). " +
+					"Pago antes do atendimento ativo = kind deposit (sinal).",
+				responses: {
+					"201": { description: "{ payment, appointment | null }" },
+					"400": { description: "Dados inválidos" },
+					"402": { description: "Paywall" },
+					"404": { description: "Agendamento/cliente não encontrado" },
+					"422": {
+						description: "Cancelado, sem valor, já pago ou acima do saldo",
+					},
+				},
+			},
+		},
+		"/v1/finance/transactions/{id}/void": {
+			post: {
+				tags: ["Finanças"],
+				summary: "Estorna um lançamento (marca voided_at, nunca apaga)",
+				parameters: [
+					{
+						name: "id",
+						in: "path",
+						required: true,
+						schema: { type: "string", format: "uuid" },
+					},
+				],
+				responses: {
+					"200": { description: "{ payment, appointment | null }" },
+					"402": { description: "Paywall" },
+					"404": { description: "Não encontrado" },
+					"409": { description: "Já estornado" },
+				},
+			},
+		},
+		"/v1/finance/receivables": {
+			get: {
+				tags: ["Finanças"],
+				summary: "Contas a receber: agendamentos com saldo em aberto",
+				description:
+					"Status pending/confirmed/done (cancelado e falta fora). Padrão: até +60 dias. " +
+					"Totais: total_open_cents, overdue_cents (já realizados), upcoming_cents.",
+				parameters: [
+					{
+						name: "from",
+						in: "query",
+						schema: { type: "string", format: "date-time" },
+					},
+					{
+						name: "to",
+						in: "query",
+						schema: { type: "string", format: "date-time" },
+					},
+					{
+						name: "client_id",
+						in: "query",
+						schema: { type: "string", format: "uuid" },
+					},
+				],
+				responses: { "200": { description: "items[], totais" } },
+			},
+		},
+		"/v1/finance/expenses": {
+			get: {
+				tags: ["Finanças"],
+				summary: "Lista despesas com totais",
+				description:
+					"Filtros from/to (data da despesa ou vencimento), category, status=paid|pending. Totais: paid_cents, pending_cents, overdue_cents. Estornadas aparecem com voided_at e não somam.",
+				parameters: [
+					{ name: "from", in: "query", schema: { type: "string" } },
+					{ name: "to", in: "query", schema: { type: "string" } },
+					{ name: "category", in: "query", schema: { type: "string" } },
+					{ name: "status", in: "query", schema: { type: "string" } },
+				],
+				responses: {
+					"200": { description: "items[], totais" },
+					"400": { description: "Filtro inválido" },
+				},
+			},
+			post: {
+				tags: ["Finanças"],
+				summary: "Lança despesa (paga ou a pagar)",
+				description:
+					"Body: amount_cents, category (materiais|aluguel|taxas|energia_agua|marketing|outros — outros exige notes), paid? (padrão true; paga exige payment_method), date? (pagamento ou vencimento), notes?. Paga em dinheiro com caixa aberto entra no caixa.",
+				responses: {
+					"201": { description: "{ expense }" },
+					"400": { description: "Dados inválidos" },
+					"402": { description: "Paywall" },
+				},
+			},
+		},
+		"/v1/finance/expenses/{id}/pay": {
+			post: {
+				tags: ["Finanças"],
+				summary: "Paga uma despesa a pagar",
+				description: "Body: payment_method, date? (padrão agora).",
+				parameters: [
+					{
+						name: "id",
+						in: "path",
+						required: true,
+						schema: { type: "string", format: "uuid" },
+					},
+				],
+				responses: {
+					"200": { description: "{ expense }" },
+					"404": { description: "Não encontrada" },
+					"409": { description: "Já paga ou estornada" },
+				},
+			},
+		},
+		"/v1/finance/cash/current": {
+			get: {
+				tags: ["Finanças"],
+				summary: "Caixa aberto com o resumo",
+				description:
+					"esperado = inicial + entradas em dinheiro − saídas em dinheiro; by_method informativo; movements. session null = caixa fechado.",
+				responses: { "200": { description: "{ session | null }" } },
+			},
+		},
+		"/v1/finance/cash/open": {
+			post: {
+				tags: ["Finanças"],
+				summary: "Abre o caixa",
+				description:
+					"Body: opening_cents (troco), notes?. No máximo 1 caixa aberto.",
+				responses: {
+					"201": { description: "{ session }" },
+					"409": { description: "Já aberto" },
+					"402": { description: "Paywall" },
+				},
+			},
+		},
+		"/v1/finance/cash/movements": {
+			post: {
+				tags: ["Finanças"],
+				summary: "Suprimento (in) ou sangria (out)",
+				description:
+					"Body: direction in|out, amount_cents, notes?. Sangria não passa do esperado (422). Não conta como receita/despesa.",
+				responses: {
+					"201": { description: "{ session }" },
+					"409": { description: "Sem caixa aberto" },
+					"422": { description: "Dinheiro insuficiente" },
+				},
+			},
+		},
+		"/v1/finance/cash/close": {
+			post: {
+				tags: ["Finanças"],
+				summary: "Fecha o caixa com o valor contado",
+				description:
+					"Body: counted_cents, notes?. Grava o esperado e a diferença (contado − esperado).",
+				responses: {
+					"200": { description: "{ session }" },
+					"409": { description: "Sem caixa aberto" },
+				},
+			},
+		},
+		"/v1/finance/cash": {
+			get: {
+				tags: ["Finanças"],
+				summary: "Histórico de caixas fechados",
+				description: "Sem período: últimos 30.",
+				parameters: [
+					{ name: "from", in: "query", schema: { type: "string" } },
+					{ name: "to", in: "query", schema: { type: "string" } },
+				],
+				responses: { "200": { description: "{ sessions[] }" } },
+			},
+		},
+		"/v1/finance/reports/summary": {
+			get: {
+				tags: ["Finanças"],
+				summary:
+					"Resumo do período: faturamento, despesas, resultado, ticket médio",
+				description:
+					"from/to = datas locais do negócio (AAAA-MM-DD, até 366 dias). Faturamento = " +
+					"recebimentos (regime de caixa); despesas pagas; by_method; series diária; " +
+					"done_count/sold_cents/avg_ticket_cents/avg_per_client_cents sobre atendimentos " +
+					"concluídos; open_cents = em aberto agora.",
+				parameters: [
+					{
+						name: "from",
+						in: "query",
+						required: true,
+						schema: { type: "string", format: "date" },
+					},
+					{
+						name: "to",
+						in: "query",
+						required: true,
+						schema: { type: "string", format: "date" },
+					},
+				],
+				responses: {
+					"200": { description: "Resumo" },
+					"400": { description: "Período inválido" },
+				},
+			},
+		},
+		"/v1/finance/reports/services": {
+			get: {
+				tags: ["Finanças"],
+				summary: "Atendimentos concluídos por serviço (quantidade e valor)",
+				description: "Kit conta como o kit. Ordenado pelo total.",
+				parameters: [
+					{
+						name: "from",
+						in: "query",
+						required: true,
+						schema: { type: "string", format: "date" },
+					},
+					{
+						name: "to",
+						in: "query",
+						required: true,
+						schema: { type: "string", format: "date" },
+					},
+				],
+				responses: {
+					"200": { description: "{ items[] }" },
+					"400": { description: "Período inválido" },
+				},
+			},
+		},
+		"/v1/finance/goals/{month}": {
+			get: {
+				tags: ["Finanças"],
+				summary: "Meta do mês com realizado e % atingido",
+				parameters: [
+					{
+						name: "month",
+						in: "path",
+						required: true,
+						schema: { type: "string", example: "2026-11" },
+					},
+				],
+				responses: {
+					"200": {
+						description:
+							"target_cents (null = sem meta), achieved_cents, percent, remaining_cents, days_left, needed_per_day_cents",
+					},
+				},
+			},
+			put: {
+				tags: ["Finanças"],
+				summary: "Define/atualiza a meta do mês",
+				description: "Body: target_cents (> 0).",
+				parameters: [
+					{
+						name: "month",
+						in: "path",
+						required: true,
+						schema: { type: "string" },
+					},
+				],
+				responses: {
+					"200": { description: "Meta" },
+					"400": { description: "Inválido" },
+					"402": { description: "Paywall" },
+				},
+			},
+			delete: {
+				tags: ["Finanças"],
+				summary: "Remove a meta do mês",
+				parameters: [
+					{
+						name: "month",
+						in: "path",
+						required: true,
+						schema: { type: "string" },
+					},
+				],
+				responses: { "200": { description: "Meta (target_cents null)" } },
+			},
+		},
+		"/v1/finance/cashflow": {
+			get: {
+				tags: ["Finanças"],
+				summary: "Fluxo de caixa projetado (próximos N dias)",
+				description:
+					"days 1–90 (padrão 30), em dias locais do negócio. Entradas = saldo dos " +
+					"agendamentos pendentes/confirmados no dia; saídas = despesas a pagar no " +
+					"vencimento; saldo acumulado a partir de 0. Atrasados em overdue_in_cents / " +
+					"overdue_out_cents.",
+				parameters: [
+					{
+						name: "days",
+						in: "query",
+						schema: { type: "integer", minimum: 1, maximum: 90 },
+					},
+				],
+				responses: {
+					"200": { description: "Projeção" },
+					"400": { description: "Período inválido" },
+				},
+			},
+		},
+		"/v1/finance/transactions/{id}/receipt": {
+			get: {
+				tags: ["Finanças"],
+				summary: "Dados do comprovante de um recebimento",
+				description:
+					"Atribui o número sequencial do negócio na 1ª emissão (depois é fixo). " +
+					"Sem telefone/e-mail do cliente. Estornado → 409.",
+				parameters: [
+					{
+						name: "id",
+						in: "path",
+						required: true,
+						schema: { type: "string", format: "uuid" },
+					},
+				],
+				responses: {
+					"200": {
+						description: "number, payment, business, client, appointment",
+					},
+					"404": { description: "Recebimento não encontrado" },
+					"409": { description: "Estornado" },
+				},
+			},
+		},
+		"/v1/finance/online/account": {
+			get: {
+				tags: ["Finanças"],
+				summary: "Recebimento online: disponível? situação da subconta Asaas",
+				description:
+					"status: none | pending | approved | rejected. Pendente consulta o Asaas.",
+				responses: { "200": { description: "{ available, status }" } },
+			},
+			post: {
+				tags: ["Finanças"],
+				summary:
+					"Ativa o recebimento online (cria a subconta Asaas do negócio)",
+				description:
+					"Body: cpf_cnpj, birth_date (CPF) ou company_type (CNPJ), mobile_phone, " +
+					"income_cents, postal_code, address, address_number, complement?, province, " +
+					"name?. A chave da subconta é guardada cifrada. Recurso desligado → 503.",
+				responses: {
+					"201": {
+						description: "{ available, status: pending, mode: subaccount }",
+					},
+					"409": { description: "Já ativado" },
+					"422": { description: "Recusado pelo Asaas" },
+					"503": { description: "Indisponível" },
+				},
+			},
+			delete: {
+				tags: ["Finanças"],
+				summary:
+					"Desconecta a conta Asaas própria (remove webhook e apaga a chave)",
+				description: "Só para conta conectada; conta criada pelo Agenva → 409.",
+				responses: {
+					"200": { description: "{ status: none }" },
+					"409": { description: "Nada conectado ou conta criada pelo Agenva" },
+				},
+			},
+		},
+		"/v1/finance/online/connect": {
+			post: {
+				tags: ["Finanças"],
+				summary:
+					'Conecta a conta Asaas que o profissional já tem (chave de API "Agenva")',
+				description:
+					"Body: api_key. Valida a chave e a aprovação da conta, registra o webhook do " +
+					"Agenva e cria chave Pix se não houver. A chave fica cifrada e nunca volta.",
+				responses: {
+					"201": {
+						description: "{ available, status: approved, mode: connected }",
+					},
+					"409": { description: "Já ativado" },
+					"422": { description: "Chave inválida ou conta não aprovada" },
+					"503": { description: "Indisponível" },
+				},
+			},
+		},
+		"/v1/finance/charges": {
+			get: {
+				tags: ["Finanças"],
+				summary: "Cobranças por link de um agendamento",
+				parameters: [
+					{
+						name: "appointment_id",
+						in: "query",
+						required: true,
+						schema: { type: "string", format: "uuid" },
+					},
+				],
+				responses: { "200": { description: "{ charges[] }" } },
+			},
+			post: {
+				tags: ["Finanças"],
+				summary: "Gera cobrança por link (Pix, cartão ou boleto) na subconta",
+				description:
+					"Body: appointment_id, amount_cents? (padrão = saldo − cobranças em aberto), " +
+					"due_date? (padrão = dia do atendimento). Exige subconta aprovada e CPF do cliente.",
+				responses: {
+					"201": { description: "{ charge } com invoice_url" },
+					"409": { description: "Recebimento online não ativado/aprovado" },
+					"422": {
+						description: "Sem saldo, valor acima do saldo, cliente sem CPF",
+					},
+				},
+			},
+		},
+		"/v1/finance/charges/{id}": {
+			delete: {
+				tags: ["Finanças"],
+				summary: "Cancela cobrança em aberto (também no Asaas)",
+				parameters: [
+					{
+						name: "id",
+						in: "path",
+						required: true,
+						schema: { type: "string", format: "uuid" },
+					},
+				],
+				responses: {
+					"200": { description: "{ charge }" },
+					"409": { description: "Não está em aberto" },
 				},
 			},
 		},

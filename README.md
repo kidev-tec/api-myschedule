@@ -60,7 +60,7 @@ src/
 ├── domain/               # regras de negócio
 ├── middleware/           # auth (Firebase ID token), etc.
 ├── routes/
-│   ├── auth-sync.ts      # POST /auth/sync — upsert user+business no 1º login (trial 30 dias)
+│   ├── auth-sync.ts      # POST /auth/sync — upsert user+business no 1º login (status 'incomplete')
 │   ├── appointments.ts   # agendamentos
 │   ├── clients.ts        # clientes do negócio
 │   ├── services.ts       # serviços oferecidos
