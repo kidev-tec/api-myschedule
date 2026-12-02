@@ -9,6 +9,7 @@ const app = createApp({
 	databaseUrl: env.DATABASE_URL,
 	firebaseProjectId: env.FIREBASE_PROJECT_ID,
 	firebaseServiceAccountB64: env.FIREBASE_SERVICE_ACCOUNT_B64,
+	corsOrigins: env.CORS_ORIGINS,
 });
 
 serve({ fetch: app.fetch, port: env.PORT }, (info) => {
