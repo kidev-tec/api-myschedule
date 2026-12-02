@@ -275,50 +275,74 @@ describe("GET /v1/admin/professional-links (RF-04)", () => {
 	});
 });
 
-describe("listas do admin: validação e filtros opcionais", () => {
+describe("validação e filtros das listas administrativas", () => {
 	it.each([
-		`users?q=${"a".repeat(121)}`,
-		"subscribers?page=0",
-		`subscribers?q=${"a".repeat(121)}`,
-		`subscribers?status=${"a".repeat(21)}`,
-		"professional-links?page=0",
-		`professional-links?status=${"a".repeat(21)}`,
-	])("%s → 400", async (path) => {
+		"/users?page=0",
+		`/users?q=${"a".repeat(121)}`,
+		"/subscribers?page=0",
+		`/subscribers?q=${"a".repeat(121)}`,
+		`/subscribers?status=${"a".repeat(21)}`,
+		"/professional-links?page=0",
+		`/professional-links?status=${"a".repeat(21)}`,
+	])("rejeita query inválida em %s", async (path) => {
 		f = await fixture();
-		const res = await app.request(`/v1/admin/${path}`, {
+		const res = await app.request(`/v1/admin${path}`, {
 			headers: authedAs(fx().adminToken),
 		});
 		expect(res.status).toBe(400);
 	});
 
-	it("assinantes: busca pelo id externo e devolve a expiração", async () => {
-		f = await fixture();
-		const fix = fx();
-		await sqlx`UPDATE subscriptions SET expires_at = '2027-01-02T03:04:05Z'
-			WHERE id = ${fix.subscriptionId}`;
-		const res = await app.request(
-			`/v1/admin/subscribers?q=sub-${fix.adminToken}`,
-			{ headers: authedAs(fix.adminToken) },
-		);
-		const json = (await res.json()) as { items: { expires_at: string }[] };
-		expect(json.items.map((i) => i.expires_at)).toEqual([
-			"2027-01-02T03:04:05.000Z",
-		]);
-	});
-
-	it("vínculos: sem filtro traz todos; com status filtra", async () => {
+	it("busca assinantes por estabelecimento e id externo e informa expiração", async () => {
 		f = await fixture();
 		const fix = fx();
 		const h = authedAs(fix.adminToken);
-		const ids = async (path: string) => {
-			const res = await app.request(`/v1/admin/professional-links${path}`, {
+		for (const q of ["Barber MVP2", `sub-${fix.adminToken}`]) {
+			const res = await app.request(
+				`/v1/admin/subscribers?q=${encodeURIComponent(q)}`,
+				{ headers: h },
+			);
+			const json = (await res.json()) as {
+				items: { id: string; expires_at: string | null }[];
+				total: number;
+			};
+			expect(res.status).toBe(200);
+			expect(json.total).toBe(1);
+			expect(json.items[0]?.expires_at).toBeNull();
+		}
+		await sqlx`UPDATE subscriptions SET expires_at = '2030-01-01T00:00:00Z' WHERE id = ${fix.subscriptionId}`;
+		const res = await app.request(
+			`/v1/admin/subscribers?q=${encodeURIComponent(`sub-${fix.adminToken}`)}`,
+			{ headers: h },
+		);
+		const json = (await res.json()) as { items: { expires_at: string }[] };
+		expect(json.items[0]?.expires_at).toBe("2030-01-01T00:00:00.000Z");
+	});
+
+	it("lista vínculos sem filtros e aplica status", async () => {
+		f = await fixture();
+		const fix = fx();
+		const h = authedAs(fix.adminToken);
+		for (const query of [
+			"",
+			"?status=active",
+			`?business_id=${fix.secondId}&status=active`,
+		]) {
+			const res = await app.request(`/v1/admin/professional-links${query}`, {
 				headers: h,
 			});
-			const json = (await res.json()) as { items: { id: string }[] };
-			return json.items.map((i) => i.id);
-		};
-		expect(await ids("")).toContain(fix.linkId);
-		expect(await ids("?status=active")).toContain(fix.linkId);
-		expect(await ids("?status=revoked")).not.toContain(fix.linkId);
+			const json = (await res.json()) as {
+				items: { id: string }[];
+				total: number;
+			};
+			expect(res.status).toBe(200);
+			expect(json.items.some((item) => item.id === fix.linkId)).toBe(true);
+			expect(json.total).toBeGreaterThan(0);
+		}
+		const res = await app.request(
+			`/v1/admin/professional-links?business_id=${fix.secondId}&status=pending`,
+			{ headers: h },
+		);
+		const json = (await res.json()) as { items: unknown[]; total: number };
+		expect(json).toMatchObject({ items: [], total: 0 });
 	});
 });
