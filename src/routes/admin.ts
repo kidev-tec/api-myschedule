@@ -9,12 +9,21 @@
  * - PATCH /tenants/:id/status  suspender / reativar (+ auditoria mesma tx)
  * - GET  /tenants/:id/billing  409 billing_not_configured (frente Asaas)
  * - GET  /audit-log          auditoria paginada, filtros, máx 90 dias
+ * - GET  /users              lista de usuários (SPEC-admin-mvp2 RF-01)
+ * - GET  /subscribers        assinantes (RF-02)
+ * - GET  /professional-links vínculos profissional↔estabelecimento (RF-04)
  */
 
 import { and, asc, desc, eq, gte, ilike, lte, or, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { type Db, getDb } from "../db/connection.js";
-import { adminAuditLog, businesses, users } from "../db/schema.js";
+import {
+	adminAuditLog,
+	businesses,
+	professionalLinks,
+	subscriptions,
+	users,
+} from "../db/schema.js";
 import { clientIp, type PlatformAdmin } from "../middleware/admin-guard.js";
 import type { AppEnv } from "../types.js";
 
@@ -419,6 +428,203 @@ export function adminRoutes(databaseUrl: string) {
 				metadata: a.metadata,
 				occurred_at: a.occurredAt.toISOString(),
 				ip: a.ip,
+			})),
+			page: pg.page,
+			page_size: pg.pageSize,
+			total,
+		});
+	});
+
+	// GET /users — lista paginada de usuários (exclui business interno).
+	// SPEC-admin-mvp2 RF-01: nome, e-mail, estabelecimento, role, criado em.
+	routes.get("/users", async (c) => {
+		const pg = parsePagination(c);
+		if (!pg)
+			return c.json({ error: "Parâmetros de paginação inválidos." }, 400);
+		const q = c.req.query("q")?.trim() ?? "";
+		if (q.length > 120) {
+			return c.json({ error: "Busca excede 120 caracteres." }, 400);
+		}
+
+		const conds = [eq(businesses.isPlatformInternal, false)];
+		if (q) {
+			conds.push(
+				or(ilike(users.name, `%${q}%`), ilike(users.email, `%${q}%`))!,
+			);
+		}
+		const where = and(...conds);
+
+		const items = await db
+			.select({
+				id: users.id,
+				name: users.name,
+				email: users.email,
+				role: users.role,
+				businessName: businesses.name,
+				createdAt: users.createdAt,
+			})
+			.from(users)
+			.innerJoin(businesses, eq(users.businessId, businesses.id))
+			.where(where)
+			.orderBy(desc(users.createdAt), desc(users.id))
+			.limit(pg.pageSize)
+			.offset((pg.page - 1) * pg.pageSize);
+
+		const totalRows = await db
+			.select({ count: sql<number>`count(*)::int` })
+			.from(users)
+			.innerJoin(businesses, eq(users.businessId, businesses.id))
+			.where(where);
+		const total = totalRows[0]!.count;
+
+		return c.json({
+			items: items.map((u) => ({
+				id: u.id,
+				name: u.name,
+				email: u.email,
+				role: u.role,
+				business_name: u.businessName,
+				created_at: u.createdAt.toISOString(),
+			})),
+			page: pg.page,
+			page_size: pg.pageSize,
+			total,
+		});
+	});
+
+	// GET /subscribers — assinantes: assinaturas JOIN estabelecimento.
+	// SPEC-admin-mvp2 RF-02: estabelecimento, contato, status, plataforma,
+	// id externo (Asaas), expiração.
+	routes.get("/subscribers", async (c) => {
+		const pg = parsePagination(c);
+		if (!pg)
+			return c.json({ error: "Parâmetros de paginação inválidos." }, 400);
+		const q = c.req.query("q")?.trim() ?? "";
+		if (q.length > 120) {
+			return c.json({ error: "Busca excede 120 caracteres." }, 400);
+		}
+		const status = c.req.query("status");
+		if (status !== undefined && status.length > 20) {
+			return c.json({ error: "status inválido." }, 400);
+		}
+
+		const conds = [eq(businesses.isPlatformInternal, false)];
+		if (q) {
+			conds.push(
+				or(
+					ilike(businesses.name, `%${q}%`),
+					ilike(subscriptions.externalId, `%${q}%`),
+				)!,
+			);
+		}
+		if (status) conds.push(eq(subscriptions.status, status));
+		const where = and(...conds);
+
+		const owners = ownersSubquery();
+		const items = await db
+			.select({
+				id: subscriptions.id,
+				businessId: businesses.id,
+				businessName: businesses.name,
+				ownerEmail: owners.email,
+				platform: subscriptions.platform,
+				externalId: subscriptions.externalId,
+				status: subscriptions.status,
+				expiresAt: subscriptions.expiresAt,
+			})
+			.from(subscriptions)
+			.innerJoin(businesses, eq(subscriptions.businessId, businesses.id))
+			.leftJoin(owners, eq(owners.businessId, businesses.id))
+			.where(where)
+			.orderBy(desc(subscriptions.id))
+			.limit(pg.pageSize)
+			.offset((pg.page - 1) * pg.pageSize);
+
+		const totalRows = await db
+			.select({ count: sql<number>`count(*)::int` })
+			.from(subscriptions)
+			.innerJoin(businesses, eq(subscriptions.businessId, businesses.id))
+			.where(where);
+		const total = totalRows[0]!.count;
+
+		return c.json({
+			items: items.map((s) => ({
+				id: s.id,
+				business_id: s.businessId,
+				business_name: s.businessName,
+				owner_email: s.ownerEmail,
+				platform: s.platform,
+				external_id: s.externalId,
+				status: s.status,
+				expires_at: s.expiresAt?.toISOString() ?? null,
+			})),
+			page: pg.page,
+			page_size: pg.pageSize,
+			total,
+		});
+	});
+
+	// GET /professional-links — vínculos profissional↔estabelecimento.
+	// SPEC-admin-mvp2 RF-04: filtro por business (agregador) + status.
+	routes.get("/professional-links", async (c) => {
+		const pg = parsePagination(c);
+		if (!pg)
+			return c.json({ error: "Parâmetros de paginação inválidos." }, 400);
+		const businessId = c.req.query("business_id");
+		if (businessId !== undefined && !UUID_RE.test(businessId)) {
+			return c.json({ error: "business_id inválido." }, 400);
+		}
+		const status = c.req.query("status");
+		if (status !== undefined && status.length > 20) {
+			return c.json({ error: "status inválido." }, 400);
+		}
+
+		const conds = [];
+		if (businessId)
+			conds.push(eq(professionalLinks.aggregatorBusinessId, businessId));
+		if (status) conds.push(eq(professionalLinks.status, status));
+		const where = conds.length ? and(...conds) : undefined;
+
+		const rows = await db
+			.select({
+				id: professionalLinks.id,
+				businessId: businesses.id,
+				businessName: businesses.name,
+				professionalUserId: users.id,
+				professionalName: users.name,
+				professionalEmail: users.email,
+				status: professionalLinks.status,
+				requestedBy: professionalLinks.requestedBy,
+				createdAt: professionalLinks.createdAt,
+			})
+			.from(professionalLinks)
+			.innerJoin(
+				businesses,
+				eq(professionalLinks.aggregatorBusinessId, businesses.id),
+			)
+			.innerJoin(users, eq(professionalLinks.professionalUserId, users.id))
+			.where(where)
+			.orderBy(desc(professionalLinks.createdAt), desc(professionalLinks.id))
+			.limit(pg.pageSize)
+			.offset((pg.page - 1) * pg.pageSize);
+
+		const totalRows = await db
+			.select({ count: sql<number>`count(*)::int` })
+			.from(professionalLinks)
+			.where(where);
+		const total = totalRows[0]!.count;
+
+		return c.json({
+			items: rows.map((l) => ({
+				id: l.id,
+				business_id: l.businessId,
+				business_name: l.businessName,
+				professional_user_id: l.professionalUserId,
+				professional_name: l.professionalName,
+				professional_email: l.professionalEmail,
+				status: l.status,
+				requested_by: l.requestedBy,
+				created_at: l.createdAt.toISOString(),
 			})),
 			page: pg.page,
 			page_size: pg.pageSize,
