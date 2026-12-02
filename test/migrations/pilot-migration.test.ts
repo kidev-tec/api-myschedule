@@ -51,10 +51,10 @@ describe("0029 — migration piloto (trial → pilot)", () => {
 			"d-incomplete": "incomplete",
 			"e-canceled": "canceled",
 		};
-		await sql.unsafe(migration("0029_pilot_group.sql"));
+		await sql.unsafe(migration("0035_pilot_group.sql"));
 		expect(await status()).toEqual(expected);
 		// 2x sem erro (regra da casa: migrations idempotentes)
-		await sql.unsafe(migration("0029_pilot_group.sql"));
+		await sql.unsafe(migration("0035_pilot_group.sql"));
 		expect(await status()).toEqual(expected);
 	});
 });
