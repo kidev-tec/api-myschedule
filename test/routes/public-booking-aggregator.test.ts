@@ -23,14 +23,14 @@ vi.mock("firebase-admin/app", () => ({ getApps: vi.fn(() => [{} as never]) }));
 const sendToUserMock = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock("../../src/services/fcm.js", () => ({ sendToUser: sendToUserMock }));
 
-import { createApp } from "../../src/app.js";
 import { resetRateLimit } from "../../src/routes/public-booking.js";
+import { createAppActive } from "../setup/active-sync.js";
 
 const DATABASE_URL =
 	process.env.TEST_DATABASE_URL ??
 	"postgres://postgres:dev@localhost:5433/minha_agenda_dev";
 const sql = postgres(DATABASE_URL);
-const app = createApp({
+const app = createAppActive({
 	databaseUrl: DATABASE_URL,
 	firebaseProjectId: "test-project",
 });
@@ -244,6 +244,29 @@ describe("GET /p/:slug/info", () => {
 				"Esse profissional não está disponível neste link",
 			);
 		}
+	});
+
+	it("profissional com business 'pilot' aparece no seletor (fix R1 PR#66)", async () => {
+		// agregador próprio: não poluir as notificações contadas pelo teste D3
+		const myAgg = await account({ attends: false });
+		await makeAggregator(myAgg);
+		const pilot = await account();
+		await sql`UPDATE businesses SET subscription_status = 'pilot' WHERE id = ${pilot.businessId}`;
+		const l = await link(myAgg, pilot, { position: 0 });
+
+		const j = (await (await get(`/p/${myAgg.slug}/info`)).json()) as Info;
+		// pilot continua visível: SPEC §3.1 — pilot = agenda normal
+		expect(j.professionals?.map((p) => p.id)).toEqual([l]);
+
+		// e recebe booking pelo link do agregador
+		const r = await post(`/p/${myAgg.slug}/book`, {
+			professional_id: l,
+			name: "Cliente Pilot",
+			phone: "14999991212",
+			service_id: pilot.serviceId,
+			starts_at: future(3),
+		});
+		expect(r.status).toBe(201);
 	});
 
 	it("dono do agregador entra no seletor só se atende (D4); logo aparece", async () => {

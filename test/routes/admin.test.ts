@@ -25,14 +25,14 @@ vi.mock("firebase-admin/app", () => ({
 	getApps: vi.fn(() => [{} as never]),
 }));
 
-import { createApp } from "../../src/app.js";
+import { createAppActive } from "../setup/active-sync.js";
 
 const DATABASE_URL =
 	process.env.TEST_DATABASE_URL ??
 	"postgres://postgres:dev@localhost:5433/minha_agenda_dev";
 
 const sqlx = postgres(DATABASE_URL);
-const app = createApp({
+const app = createAppActive({
 	databaseUrl: DATABASE_URL,
 	firebaseProjectId: "test-project",
 });
@@ -683,6 +683,8 @@ describe("bloqueio de tenant suspenso (decisão #5)", () => {
 	it("POST /v1/services → 201 ativo; 403 suspenso (bloqueio em rota tenant)", async () => {
 		f = await fixture();
 		const fix = await fx();
+		// fim da gratuidade: 'trial' não escreve mais; o caso aqui é tenant ativo
+		await sqlx`UPDATE businesses SET subscription_status = 'active' WHERE id = ${fix.tenantId}`;
 		const payload = {
 			method: "POST",
 			headers: {

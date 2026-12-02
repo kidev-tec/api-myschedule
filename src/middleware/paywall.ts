@@ -1,14 +1,16 @@
 /**
- * Paywall pós-trial (RF-14).
+ * Paywall (RF-14, fim da gratuidade — SPEC v1.0.0).
  *
- * Regra: trial vencido bloqueia ESCRITA (criar/editar agendamentos, serviços,
- * clientes); LEITURA continua liberada para o profissional ver os dados que já
- * existem — o bloqueio tem que incomodar sem destruir o histórico.
+ * Regra: quem não assinou/está inadimplente bloqueia ESCRITA (criar/editar
+ * agendamentos, serviços, clientes); LEITURA continua liberada para o
+ * profissional ver os dados que já existem — o bloqueio tem que incomodar
+ * sem destruir o histórico.
  *
- * Estados de subscription_status:
- * - 'trial'    → ativo enquanto trial_ends_at > now
+ * Estados de subscription_status (trial extinto):
  * - 'active'   → pago, tudo liberado
- * - 'canceled' / 'past_due' / expirado → somente leitura
+ * - 'pilot'    → grupo piloto (base legacy no deploy), tudo liberado
+ * - 'incomplete' / 'canceled' / 'past_due' / 'trial' legado / desconhecido
+ *             → somente leitura (fail-closed)
  */
 
 import { eq } from "drizzle-orm";
@@ -51,20 +53,14 @@ export async function loadBusinessGate(
 	return {
 		businessId: biz.id,
 		/* v8 ignore next -- coluna NOT NULL; guard defensivo p/ legado */
-		subscriptionStatus: biz.subscriptionStatus ?? "trial",
+		subscriptionStatus: biz.subscriptionStatus ?? "incomplete",
 		trialEndsAt: biz.trialEndsAt,
 	};
 }
 
 export function canWrite(gate: BusinessGate): boolean {
-	switch (gate.subscriptionStatus) {
-		case "active":
-			return true;
-		case "trial":
-			return gate.trialEndsAt === null || gate.trialEndsAt > new Date();
-		default:
-			return false;
-	}
+	const status = gate.subscriptionStatus;
+	return status === "active" || status === "pilot";
 }
 
 /** 402 quando a conta não pode escrever. Chame DEPOIS do auth middleware. */
@@ -80,7 +76,8 @@ export function requireWritableFactory(databaseUrl: string) {
 			return c.json(
 				{
 					error: "assinatura necessária",
-					hint: "Seu período de teste terminou. Renove a assinatura para continuar agendando.",
+					// CP-3 (copy canônica da SPEC fim-gratuidade v1.0.0)
+					hint: "Assine para usar o AGENVA — R$ 29,90/mês, preço promocional de lançamento.",
 					subscription_status: gate.subscriptionStatus,
 				},
 				402,

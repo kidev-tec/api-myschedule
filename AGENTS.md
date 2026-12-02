@@ -48,12 +48,12 @@ src/
 ├── domain/             # regras puras (booking/overlaps, gcal-mirror)
 ├── middleware/
 │   ├── auth.ts         # firebaseAuthMiddleware (verifyIdToken)
-│   └── paywall.ts      # RF-14: trial vencido → 402 em rotas de escrita
+│   └── paywall.ts      # RF-14: sem assinatura (incomplete/canceled/past_due) → 402 em rotas de escrita
 ├── routes/             # um arquivo por domínio, Hono sub-app
-│   ├── auth-sync.ts    # POST /v1/auth/sync (upsert user+business, trial 15d)
+│   ├── auth-sync.ts    # POST /v1/auth/sync (upsert user+business, status 'incomplete')
 │   ├── services.ts     # /services CRUD + GET/PATCH/POST /me + POST /me/logo
 │   ├── infrastructure.ts # /devices (FCM), /businesses/:slug/logo (público),
-│   │                   # /internal/trial-reminders (header secreto)
+│   │                   
 │   ├── working-hours.ts, clients.ts, appointments.ts
 │   ├── public-booking.ts # RF-07: /p/:slug (HTML standalone + /info + /book + /busy + /ics)
 │   └── gcal.ts, version.ts, docs.ts
@@ -80,14 +80,13 @@ src/
 
 | Method | Path | Auth | Descrição |
 |---|---|---|---|
-| POST | /v1/auth/sync | ID token | upsert user+business (trial 15 dias) |
+| POST | /v1/auth/sync | ID token | upsert user+business (status 'incomplete') |
 | GET/PATCH | /v1/me | ID token | perfil do business |
 | POST | /v1/me/logo | ID token | multipart ≤2MB PNG/JPG → bytea |
 | GET | /v1/businesses/:slug/logo | **público** | serve bytea (Cache-Control 300) |
 | POST/DELETE | /v1/devices | ID token | registro FCM (upsert por token) |
 | GET/POST | /v1/services | ID token | catálogo |
 | GET/PUT | /v1/working-hours | ID token | replace total |
-| POST | /v1/internal/trial-reminders | x-internal-key | lembretes 1x/dia (401/503 fail-closed) |
 | GET/POST | /p/:slug/info, /p/:slug/book | **público** | booking público (rate limit 10/min) |
 | GET | /p/:slug/busy, /p/:slug/ics/:id | **público** | slots ocupados / convite .ics |
 

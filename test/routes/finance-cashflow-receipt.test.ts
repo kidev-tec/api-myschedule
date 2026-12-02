@@ -18,7 +18,6 @@ vi.mock("../../src/services/fcm.js", () => ({
 	sendToUser: vi.fn(async () => undefined),
 }));
 
-import { createApp } from "../../src/app.js";
 import { dayKey } from "../../src/domain/schedule-day.js";
 import {
 	cleanup,
@@ -27,12 +26,13 @@ import {
 	jsonReq,
 	setupBusiness,
 } from "../helpers/finance-fixture.js";
+import { createAppActive } from "../setup/active-sync.js";
 
 const DATABASE_URL =
 	process.env.TEST_DATABASE_URL ??
 	"postgres://postgres:dev@localhost:5433/minha_agenda_dev";
 const sql = postgres(DATABASE_URL);
-const app = createApp({
+const app = createAppActive({
 	databaseUrl: DATABASE_URL,
 	firebaseProjectId: "test-project",
 });

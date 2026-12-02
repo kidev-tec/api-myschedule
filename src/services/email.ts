@@ -44,22 +44,6 @@ export function welcomeEmail(name: string): EmailPayload {
 	return {
 		to: "",
 		subject: `Bem-vindo ao AGENVA, ${name}!`,
-		html: `<h1>Bem-vindo, ${name}!</h1><p>Sua conta foi criada e seus 15 dias de teste começaram. Se precisar de ajuda, é só nos chamar.</p>`,
-	};
-}
-
-/** Lembrete de trial terminando — enviado 1x/dia pelo endpoint interno. */
-export function trialEndingEmail(name: string, daysLeft: number): EmailPayload {
-	return {
-		to: "",
-		subject:
-			daysLeft <= 0
-				? `AGENVA: seu teste terminou, ${name}`
-				: `AGENVA: faltam ${daysLeft} dia${daysLeft === 1 ? "" : "s"} de teste, ${name}`,
-		html: `<p>Olá, ${name}!</p><p>Seu período de teste ${
-			daysLeft <= 0
-				? "terminou. Assine para continuar agendando sem interrupção."
-				: `termina em <b>${daysLeft} dia${daysLeft === 1 ? "" : "s"}</b>.`
-		}</p>`,
+		html: `<h1>Bem-vindo, ${name}!</h1><p>Sua conta foi criada. Se precisar de ajuda, é só nos chamar.</p>`,
 	};
 }

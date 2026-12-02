@@ -87,7 +87,7 @@ export function createApp(opts: {
 	const requireTenantActive = requireTenantActiveFactory(opts.databaseUrl);
 	app.use("/v1/*", (c, next) => requireTenantActive(c as never, next));
 
-	// Paywall (RF-14): trial vencido/canceled → 402 em tudo que escreve.
+	// Paywall (RF-14): sem assinatura → 402 em tudo que escreve.
 	// GET /me, /services, /clients etc. continuam abertos (leitura livre);
 	// auth-sync é idempotente e precisa sempre passar.
 	const requireWritable = requireWritableFactory(opts.databaseUrl);
@@ -107,6 +107,13 @@ export function createApp(opts: {
 		// marcar notificação como lida não é escrita do negócio: o sino
 		// segue funcionando com a conta vencida
 		"/v1/notifications",
+		// ADR-4 (SPEC v1.0.0): billing é isento do gate — quem precisa pagar
+		// é justamente quem está bloqueado; sem isso o checkout devolve 402
+		// e o fluxo pago é impossível (deadlock do fim da gratuidade).
+		"/v1/billing",
+		// ADR-9: registro de token FCM não é escrita de negócio — sem isenção,
+		// o login de quem não paga gera 402/banner espúrio no /devices.
+		"/v1/devices",
 	];
 	app.use("/v1/*", async (c, next) => {
 		if (
@@ -143,8 +150,8 @@ export function createApp(opts: {
 	app.route("/v1", internalRoutes(opts.databaseUrl));
 	app.route("/v1", schoolRoutes(opts.databaseUrl));
 
-	// Billing Asaas (RF-14) — checkout authed + writable (paywall naturalmente
-	// deixa trial ativo passar; a rota é de ESCRITA no banco por natureza)
+	// Billing Asaas (RF-14) — checkout authed, ISENTO do gate de escrita
+	// (ADR-4: quem precisa pagar é quem está bloqueado — ver readOnlyPaths)
 	app.route("/v1", billingRoutes(opts.databaseUrl));
 
 	// Webhook do Asaas — público (Asaas não tem Firebase), raiz fora do /v1.

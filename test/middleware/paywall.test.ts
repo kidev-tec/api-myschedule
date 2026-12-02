@@ -1,14 +1,12 @@
 /**
- * Testes unitários do paywall (RF-14).
+ * Testes unitários do paywall (RF-14, fim da gratuidade — SPEC v1.0.0).
  *
- * canWrite é puro — testa a tabela de decisão completa:
- * - active → true
- * - trial com futuro → true / com passado → false / null → true
- * - canceled/past_due/qualquer outro → false
+ * canWrite é puro — tabela de decisão completa (AC-A2):
+ * - active/pilot → true
+ * - incomplete (novo usuário) → false
+ * - trial legado/canceled/past_due/qualquer outro → false (fail-closed)
  *
- * loadBusinessGate e requireWritableFactory cobertos via integração:
- * - gate !me / !biz → null → middleware 404
- * - trial vencido → 402 em POST; GET continua livre
+ * 402 com hint CP-3 coberto em onboarding-clients (integração).
  */
 
 import { describe, expect, it } from "vitest";
@@ -19,26 +17,27 @@ function gate(status: string, trialEndsAt: Date | null): BusinessGate {
 }
 
 describe("paywall: canWrite (tabela de decisão)", () => {
-	it("active → true mesmo com trial vencido", () => {
+	it("active → true mesmo com trial_ends_at vencido", () => {
 		expect(canWrite(gate("active", new Date("2020-01-01")))).toBe(true);
 		expect(canWrite(gate("active", null))).toBe(true);
 	});
 
-	it("trial com trial_ends_at no futuro → true", () => {
+	it("pilot (grupo piloto) → true, com ou sem trial_ends_at", () => {
+		expect(canWrite(gate("pilot", null))).toBe(true);
+		expect(canWrite(gate("pilot", new Date("2020-01-01")))).toBe(true);
+	});
+
+	it("incomplete (novo usuário pós-fim-da-gratuidade) → false", () => {
+		expect(canWrite(gate("incomplete", null))).toBe(false);
+	});
+
+	it("trial LEGADO → false mesmo com trial_ends_at no futuro ou null (extinto, fail-closed)", () => {
 		const future = new Date(Date.now() + 86400_000);
-		expect(canWrite(gate("trial", future))).toBe(true);
+		expect(canWrite(gate("trial", future))).toBe(false);
+		expect(canWrite(gate("trial", null))).toBe(false);
 	});
 
-	it("trial com trial_ends_at no passado → false", () => {
-		const past = new Date(Date.now() - 86400_000);
-		expect(canWrite(gate("trial", past))).toBe(false);
-	});
-
-	it("trial com trial_ends_at null → true (legado: nunca expira)", () => {
-		expect(canWrite(gate("trial", null))).toBe(true);
-	});
-
-	it("canceled e past_due → false", () => {
+	it("canceled, past_due e desconhecido → false", () => {
 		expect(canWrite(gate("canceled", null))).toBe(false);
 		expect(canWrite(gate("past_due", null))).toBe(false);
 		expect(canWrite(gate("status-desconhecido", null))).toBe(false);

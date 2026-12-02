@@ -84,7 +84,9 @@ export const businesses = pgTable("businesses", {
 		.default("America/Sao_Paulo"),
 	subscriptionStatus: varchar("subscription_status", { length: 20 })
 		.notNull()
-		.default("trial"),
+		// fim da gratuidade (SPEC v1.0.0): novo business nasce 'incomplete';
+		// 'pilot' = grupo legado marcado pela migration 0029
+		.default("incomplete"),
 	trialEndsAt: timestamp("trial_ends_at", { withTimezone: true }),
 	// RF-08: Google Calendar do business (refresh token OAuth, 1 prof/MVP)
 	gcalRefreshToken: text("gcal_refresh_token"),

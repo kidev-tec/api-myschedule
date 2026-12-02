@@ -15,7 +15,8 @@ export const openApiSpec = {
 			"API do AGENVA — agendamento para prestadores de serviço " +
 			"(beleza, saúde, etc). Autenticação via Firebase ID token " +
 			"(Authorization: Bearer). Paywall: rotas de escrita exigem assinatura " +
-			"trial/active (402 quando expira). Link público /p/:slug é anônimo.",
+			"active/pilot (402 para incomplete/canceled/past_due; trial extinto). " +
+			"Link público /p/:slug é anônimo.",
 		contact: {
 			name: "Rafael Zendron",
 			url: "https://github.com/pianolouvorja",
@@ -72,9 +73,17 @@ export const openApiSpec = {
 					businessType: { type: "string", enum: ["beauty", "health", "other"] },
 					subscriptionStatus: {
 						type: "string",
-						enum: ["trial", "active", "canceled", "past_due"],
+						enum: ["active", "pilot", "incomplete", "canceled", "past_due"],
+						description:
+							"active: pagou · pilot: grupo piloto (acesso liberado) · " +
+							"incomplete: novo usuário, ainda sem assinatura · " +
+							"canceled/past_due: assinatura encerrada/inadimplente",
 					},
-					trialEndsAt: { type: "string", format: "date-time" },
+					trialEndsAt: {
+						type: ["string", "null"],
+						format: "date-time",
+						description: "Coluna legada (trial extinto) — sempre ignorada.",
+					},
 					gcalConnected: {
 						type: "boolean",
 						description:
@@ -189,7 +198,7 @@ export const openApiSpec = {
 				summary: "Cria ou reconhece o business do usuário Firebase",
 				description:
 					"Idempotente. Primeira chamada cria business (slug único = nome-uid) + user " +
-					"com trial de 30 dias; seguintes retornam o existente. Chamado pelo app " +
+					"com status 'incomplete' (sem trial — fim da gratuidade); seguintes retornam o existente. Chamado pelo app " +
 					"logo após o login (Google ou e-mail).",
 				responses: {
 					"200": { description: "Usuário + business" },
