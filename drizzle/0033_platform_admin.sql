@@ -1,4 +1,4 @@
--- 0027_platform_admin — role platform_admin, suspensão de tenant,
+-- 0033_platform_admin (era 0027; renumerada para não colidir com 0027_finance_payments) — role platform_admin, suspensão de tenant,
 -- admin_audit_log append-only (SPEC-admin RF-A1/A2/A3/A6).
 
 ALTER TYPE "user_role" ADD VALUE IF NOT EXISTS 'platform_admin';

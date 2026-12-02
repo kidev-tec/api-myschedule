@@ -132,6 +132,20 @@ export const businesses = pgTable("businesses", {
 	suspensionReason: text("suspension_reason"),
 	// 0026: código "E-XXXXXXXX" — gerado na 1ª promoção a agregador
 	aggregatorCode: varchar("aggregator_code", { length: 12 }).unique(),
+	// 0031: recebimento online (subconta Asaas). Chave sempre CIFRADA.
+	asaasSubAccountId: varchar("asaas_sub_account_id", { length: 64 }),
+	asaasSubWalletId: varchar("asaas_sub_wallet_id", { length: 64 }),
+	asaasSubApiKeyEnc: text("asaas_sub_api_key_enc"),
+	// none | pending | approved | rejected
+	asaasSubStatus: varchar("asaas_sub_status", { length: 20 })
+		.notNull()
+		.default("none"),
+	asaasSubUpdatedAt: timestamp("asaas_sub_updated_at", { withTimezone: true }),
+	// 0032: 'subaccount' (criada pelo Agenva) | 'connected' (conta própria)
+	asaasSubMode: varchar("asaas_sub_mode", { length: 20 })
+		.notNull()
+		.default("subaccount"),
+	asaasSubWebhookId: varchar("asaas_sub_webhook_id", { length: 64 }),
 	createdAt: timestamp("created_at", { withTimezone: true })
 		.notNull()
 		.defaultNow(),
@@ -285,6 +299,9 @@ export const appointments = pgTable(
 		// RF-08: id do evento espelhado no Google Calendar do business
 		gcalEventId: text("gcal_event_id"),
 		createdByUserId: uuid("created_by_user_id").references(() => users.id),
+		// 0027: valor cobrado no atendimento (snapshot do preço na criação;
+		// editável — desconto/acréscimo). Bloqueio = 0.
+		priceCents: integer("price_cents").notNull().default(0),
 		// 0026: agendamento feito pelo link de um agregador (NULL = próprio)
 		aggregatorBusinessId: uuid("aggregator_business_id").references(
 			() => businesses.id,
@@ -323,10 +340,128 @@ export const transactions = pgTable(
 			.notNull()
 			.defaultNow(),
 		notes: text("notes"),
+		// 0027: livro-caixa (módulo de finanças, F1)
+		// pix | cash | debit | credit | payment_link | other
+		paymentMethod: varchar("payment_method", { length: 20 }),
+		// parcelamento no crédito, informativo (1..12)
+		installments: integer("installments").notNull().default(1),
+		// payment | deposit (sinal) | expense | cash_in | cash_out
+		kind: varchar("kind", { length: 20 }).notNull().default("payment"),
+		clientId: uuid("client_id").references(() => clients.id),
+		createdByUserId: uuid("created_by_user_id").references(() => users.id),
+		// estorno: lançamento anulado sai de todos os cálculos, nunca é apagado
+		voidedAt: timestamp("voided_at", { withTimezone: true }),
+		// 0028: caixa aberto no momento do lançamento (null = sem caixa)
+		cashSessionId: uuid("cash_session_id").references(() => cashSessions.id),
+		// 0028: false = despesa a pagar (vencimento em due_at)
+		paid: boolean("paid").notNull().default(true),
+		dueAt: timestamp("due_at", { withTimezone: true }),
+		// 0030: nº do comprovante (sequencial por negócio, na 1ª emissão)
+		receiptNumber: integer("receipt_number"),
+		// 0031: pagamento Asaas que gerou o lançamento (idempotência)
+		asaasPaymentId: varchar("asaas_payment_id", { length: 64 }),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.notNull()
+			.defaultNow(),
 	},
 	(t) => [
 		index("transactions_business_occurred_idx").on(t.businessId, t.occurredAt),
+		index("transactions_appointment_idx")
+			.on(t.appointmentId)
+			.where(sql`voided_at IS NULL`),
+		index("transactions_cash_session_idx")
+			.on(t.cashSessionId)
+			.where(sql`voided_at IS NULL`),
+		uniqueIndex("transactions_asaas_payment_uq")
+			.on(t.asaasPaymentId)
+			.where(sql`asaas_payment_id IS NOT NULL`),
+		uniqueIndex("transactions_receipt_number_uq")
+			.on(t.businessId, t.receiptNumber)
+			.where(sql`receipt_number IS NOT NULL`),
+		index("transactions_business_type_idx").on(
+			t.businessId,
+			t.type,
+			t.occurredAt,
+		),
 	],
+);
+
+/** 0028: caixa diário (módulo de finanças, F2). 1 aberto por negócio. */
+export const cashSessions = pgTable(
+	"cash_sessions",
+	{
+		id: uuid("id").defaultRandom().primaryKey(),
+		businessId: uuid("business_id")
+			.notNull()
+			.references(() => businesses.id, { onDelete: "cascade" }),
+		openedBy: uuid("opened_by")
+			.notNull()
+			.references(() => users.id),
+		openedAt: timestamp("opened_at", { withTimezone: true })
+			.notNull()
+			.defaultNow(),
+		openingCents: integer("opening_cents").notNull().default(0),
+		closedBy: uuid("closed_by").references(() => users.id),
+		closedAt: timestamp("closed_at", { withTimezone: true }),
+		countedCents: integer("counted_cents"),
+		// esperado em dinheiro, congelado no fechamento
+		expectedCents: integer("expected_cents"),
+		notes: text("notes"),
+	},
+	(t) => [
+		uniqueIndex("cash_sessions_one_open_idx")
+			.on(t.businessId)
+			.where(sql`closed_at IS NULL`),
+		index("cash_sessions_business_opened_idx").on(t.businessId, t.openedAt),
+	],
+);
+
+/** 0031: cobrança por link (Asaas, subconta do negócio). */
+export const charges = pgTable(
+	"charges",
+	{
+		id: uuid("id").defaultRandom().primaryKey(),
+		businessId: uuid("business_id")
+			.notNull()
+			.references(() => businesses.id, { onDelete: "cascade" }),
+		appointmentId: uuid("appointment_id")
+			.notNull()
+			.references(() => appointments.id),
+		asaasPaymentId: varchar("asaas_payment_id", { length: 64 })
+			.notNull()
+			.unique(),
+		amountCents: integer("amount_cents").notNull(),
+		// pending | paid | overdue | canceled | refunded
+		status: varchar("status", { length: 20 }).notNull().default("pending"),
+		invoiceUrl: text("invoice_url"),
+		dueDate: date("due_date").notNull(),
+		transactionId: uuid("transaction_id").references(() => transactions.id),
+		createdBy: uuid("created_by").references(() => users.id),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.notNull()
+			.defaultNow(),
+		updatedAt: timestamp("updated_at", { withTimezone: true })
+			.notNull()
+			.defaultNow(),
+	},
+	(t) => [index("charges_appointment_idx").on(t.appointmentId)],
+);
+
+/** 0029: meta mensal de faturamento (módulo de finanças, F3). */
+export const financialGoals = pgTable(
+	"financial_goals",
+	{
+		businessId: uuid("business_id")
+			.notNull()
+			.references(() => businesses.id, { onDelete: "cascade" }),
+		// 1º dia do mês ("YYYY-MM-01")
+		month: date("month").notNull(),
+		targetCents: integer("target_cents").notNull(),
+		updatedAt: timestamp("updated_at", { withTimezone: true })
+			.notNull()
+			.defaultNow(),
+	},
+	(t) => [primaryKey({ columns: [t.businessId, t.month] })],
 );
 
 export const loyaltyPrograms = pgTable("loyalty_programs", {
@@ -516,7 +651,7 @@ export const professionalLinks = pgTable(
 /**
  * Admin MVP (0027 — SPEC-admin): log de auditoria append-only.
  * A API somente INSERT; o banco rejeita UPDATE/DELETE via trigger
- * (admin_audit_log_append_only, migration 0027_platform_admin.sql).
+ * (admin_audit_log_append_only, migration 0033_platform_admin.sql).
  * metadata guarda apenas diff seguro — nunca token, CPF ou segredo.
  */
 export const adminAuditLog = pgTable(
