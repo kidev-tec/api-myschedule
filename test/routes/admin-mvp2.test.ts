@@ -274,3 +274,51 @@ describe("GET /v1/admin/professional-links (RF-04)", () => {
 		expect(bad.status).toBe(400);
 	});
 });
+
+describe("listas do admin: validação e filtros opcionais", () => {
+	it.each([
+		`users?q=${"a".repeat(121)}`,
+		"subscribers?page=0",
+		`subscribers?q=${"a".repeat(121)}`,
+		`subscribers?status=${"a".repeat(21)}`,
+		"professional-links?page=0",
+		`professional-links?status=${"a".repeat(21)}`,
+	])("%s → 400", async (path) => {
+		f = await fixture();
+		const res = await app.request(`/v1/admin/${path}`, {
+			headers: authedAs(fx().adminToken),
+		});
+		expect(res.status).toBe(400);
+	});
+
+	it("assinantes: busca pelo id externo e devolve a expiração", async () => {
+		f = await fixture();
+		const fix = fx();
+		await sqlx`UPDATE subscriptions SET expires_at = '2027-01-02T03:04:05Z'
+			WHERE id = ${fix.subscriptionId}`;
+		const res = await app.request(
+			`/v1/admin/subscribers?q=sub-${fix.adminToken}`,
+			{ headers: authedAs(fix.adminToken) },
+		);
+		const json = (await res.json()) as { items: { expires_at: string }[] };
+		expect(json.items.map((i) => i.expires_at)).toEqual([
+			"2027-01-02T03:04:05.000Z",
+		]);
+	});
+
+	it("vínculos: sem filtro traz todos; com status filtra", async () => {
+		f = await fixture();
+		const fix = fx();
+		const h = authedAs(fix.adminToken);
+		const ids = async (path: string) => {
+			const res = await app.request(`/v1/admin/professional-links${path}`, {
+				headers: h,
+			});
+			const json = (await res.json()) as { items: { id: string }[] };
+			return json.items.map((i) => i.id);
+		};
+		expect(await ids("")).toContain(fix.linkId);
+		expect(await ids("?status=active")).toContain(fix.linkId);
+		expect(await ids("?status=revoked")).not.toContain(fix.linkId);
+	});
+});
