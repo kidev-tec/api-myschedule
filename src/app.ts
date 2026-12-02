@@ -5,6 +5,7 @@
 
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
+import { adminCors } from "./middleware/admin-cors.js";
 import {
 	requirePlatformAdminFactory,
 	requireTenantActiveFactory,
@@ -46,10 +47,14 @@ export function createApp(opts: {
 	databaseUrl: string;
 	firebaseProjectId: string;
 	firebaseServiceAccountB64?: string;
+	corsOrigins?: string;
 }) {
 	const app = new Hono<AppEnv>();
 
 	app.get("/health", (c) => c.json({ ok: true, ts: new Date().toISOString() }));
+
+	// CORS do painel admin: antes da auth (preflight vem sem token).
+	app.use("/v1/admin/*", adminCors(opts.corsOrigins));
 
 	// Tudo abaixo exige ID token Firebase válido, EXCETO o callback do
 	// Google Calendar (Google chama sem ID token; a chamada é autenticada
