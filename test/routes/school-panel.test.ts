@@ -161,6 +161,32 @@ describe("GET /internal/school/subscribers", () => {
 		expect(a?.owner_email).toContain("@t.com");
 	});
 
+	it("degustação (pilot com data) entra no filtro; piloto sem data não", async () => {
+		const day = 86_400_000;
+		const soon = await makeBusiness(
+			"School Test Soon",
+			new Date(Date.now() + day),
+			"pilot",
+		);
+		const over = await makeBusiness(
+			"School Test Over",
+			new Date(Date.now() - day),
+			"pilot",
+		);
+		const free = await makeBusiness("School Test Free", null, "pilot");
+		const res = await app.request(
+			"/v1/internal/school/subscribers?filter=expiring",
+			{ headers: H },
+		);
+		const { subscribers } = (await res.json()) as {
+			subscribers: { name: string; expiring: boolean; expired: boolean }[];
+		};
+		const find = (n: string) => subscribers.find((s) => s.name === n);
+		expect(find(soon.name)?.expiring).toBe(true);
+		expect(find(over.name)?.expired).toBe(true);
+		expect(find(free.name)).toBeUndefined();
+	});
+
 	it("filtro ?filter=expiring traz só expirando/expirados", async () => {
 		const res = await app.request(
 			"/v1/internal/school/subscribers?filter=expiring",

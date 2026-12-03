@@ -63,14 +63,11 @@ export function schoolRoutes(databaseUrl: string) {
 			.orderBy(asc(businesses.trialEndsAt));
 
 		const enriched = rows.map((r) => {
-			const ends = r.trialEndsAt ? new Date(r.trialEndsAt) : null;
-			const expired =
-				r.subscriptionStatus === "trial" && ends !== null && ends <= now;
-			const expiring =
-				r.subscriptionStatus === "trial" &&
-				ends !== null &&
-				ends > now &&
-				ends <= expiringLimit;
+			// degustação/cortesia é 'pilot' com data; 'trial' é legado
+			const dated = ["pilot", "trial"].includes(r.subscriptionStatus);
+			const ends = dated && r.trialEndsAt ? new Date(r.trialEndsAt) : null;
+			const expired = ends !== null && ends <= now;
+			const expiring = ends !== null && ends > now && ends <= expiringLimit;
 			return {
 				business_id: r.businessId,
 				name: r.name,
