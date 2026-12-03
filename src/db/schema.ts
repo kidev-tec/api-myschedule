@@ -651,6 +651,52 @@ export const professionalLinks = pgTable(
 );
 
 /**
+ * Sistema de chamados (0036 — SPEC-tickets-mvp). Assinante abre pelo site,
+ * staff responde no painel. RLS fail-closed como toda tabela public.
+ */
+export const supportTickets = pgTable(
+	"support_tickets",
+	{
+		id: uuid("id").defaultRandom().primaryKey(),
+		businessId: uuid("business_id")
+			.notNull()
+			.references(() => businesses.id, { onDelete: "cascade" }),
+		subject: varchar("subject", { length: 140 }).notNull(),
+		status: varchar("status", { length: 20 }).notNull().default("open"),
+		createdByUserId: uuid("created_by_user_id")
+			.notNull()
+			.references(() => users.id),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.notNull()
+			.defaultNow(),
+		updatedAt: timestamp("updated_at", { withTimezone: true })
+			.notNull()
+			.defaultNow(),
+	},
+	(t) => [
+		index("support_tickets_status_created_idx").on(t.status, t.createdAt),
+		index("support_tickets_business_idx").on(t.businessId, t.createdAt),
+	],
+);
+
+export const supportTicketMessages = pgTable(
+	"support_ticket_messages",
+	{
+		id: uuid("id").defaultRandom().primaryKey(),
+		ticketId: uuid("ticket_id")
+			.notNull()
+			.references(() => supportTickets.id, { onDelete: "cascade" }),
+		authorRole: varchar("author_role", { length: 20 }).notNull(),
+		authorUserId: uuid("author_user_id").references(() => users.id),
+		body: varchar("body", { length: 2000 }).notNull(),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.notNull()
+			.defaultNow(),
+	},
+	(t) => [index("support_ticket_messages_ticket_idx").on(t.ticketId, t.createdAt)],
+);
+
+/**
  * Admin MVP (0027 — SPEC-admin): log de auditoria append-only.
  * A API somente INSERT; o banco rejeita UPDATE/DELETE via trigger
  * (admin_audit_log_append_only, migration 0033_platform_admin.sql).
