@@ -414,6 +414,10 @@ export function billingRoutes(databaseUrl: string) {
 				201,
 			);
 		} catch (e) {
+			// o Asaas confere os dígitos do CPF/CNPJ: a pessoa pode corrigir
+			if (/CPF\/CNPJ[^"]*inv[áa]lido/i.test(String(e))) {
+				return c.json({ error: "CPF inválido. Confira os números." }, 400);
+			}
 			console.error("[billing] falha no checkout do Asaas:", e);
 			return c.json(UNAVAILABLE, 503);
 		}
