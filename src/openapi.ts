@@ -210,6 +210,9 @@ export const openApiSpec = {
 			get: {
 				tags: ["Business"],
 				summary: "Perfil do business do token",
+				description:
+					"Se a conta do Firebase ainda não existe no banco, cria user + business " +
+					"('incomplete') antes de responder.",
 				responses: {
 					"200": { description: "Business + slug + status de assinatura" },
 					"401": { description: "Não autenticado" },
