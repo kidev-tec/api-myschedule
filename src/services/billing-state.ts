@@ -1,0 +1,231 @@
+/**
+ * Aplica no negócio o que aconteceu com uma cobrança da assinatura.
+ *
+ * Usado pelo webhook (aviso na hora) e pela conferência diária (aviso que se
+ * perdeu). Tudo é repetível: a mesma cobrança contada duas vezes não soma.
+ */
+
+import { and, count, desc, eq, sql } from "drizzle-orm";
+import type { Db } from "../db/connection.js";
+import { billingPayments, businesses } from "../db/schema.js";
+import { addMonths, brDate, endOfBrDay, type Plan } from "../domain/pricing.js";
+import { ANNUAL_REFERENCE, type AsaasPayment } from "./asaas.js";
+
+export type BillingOutcome = "paid" | "overdue" | "refunded";
+export type BillingResult =
+	| { kind: "ignored" }
+	| { kind: "done"; status: string; businessId: string };
+
+type Biz = typeof businesses.$inferSelect;
+type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+
+const IGNORED: BillingResult = { kind: "ignored" };
+
+/** Quem nunca pagou não perde a degustação por cobrança vencida/cancelada. */
+function neverPaid(biz: Biz) {
+	return (
+		biz.subscriptionStatus === "pilot" ||
+		biz.subscriptionStatus === "incomplete"
+	);
+}
+
+function later(a: Date | null, b: Date): Date {
+	return a !== null && a > b ? a : b;
+}
+
+async function lockByCustomer(tx: Tx, customerId: string) {
+	return (
+		await tx
+			.select()
+			.from(businesses)
+			.where(eq(businesses.asaasCustomerId, customerId))
+			.limit(1)
+			.for("update")
+	)[0];
+}
+
+/** Até quando a cobrança paga vale. */
+function paidUntilFor(biz: Biz, plan: Plan, dueDate: string): Date {
+	if (plan === "monthly") {
+		return later(biz.paidUntil, endOfBrDay(addMonths(dueDate, 1)));
+	}
+	// anual: soma ao que ainda resta (degustação ou período já pago)
+	const now = new Date();
+	const base = later(biz.trialEndsAt, later(biz.paidUntil, now));
+	return endOfBrDay(addMonths(brDate(base), 12));
+}
+
+async function onPaid(
+	tx: Tx,
+	biz: Biz,
+	plan: Plan,
+	ref: string,
+	dueDate: string,
+) {
+	// parcelado avisa uma vez por parcela: o ano só é somado na primeira
+	const [seen] = await tx
+		.select({ n: count() })
+		.from(billingPayments)
+		.where(
+			and(
+				eq(billingPayments.businessId, biz.id),
+				eq(billingPayments.ref, ref),
+				eq(billingPayments.status, "paid"),
+			),
+		);
+	const alreadyCounted = plan === "annual" && (seen as { n: number }).n > 0;
+	const paidUntil = alreadyCounted
+		? biz.paidUntil
+		: paidUntilFor(biz, plan, dueDate);
+	// conta cancelada/em aberto de outra cobrança: pagar sempre regulariza
+	await tx
+		.update(businesses)
+		.set({
+			subscriptionStatus: "active",
+			plan,
+			paidUntil,
+		})
+		.where(eq(businesses.id, biz.id));
+}
+
+/** Pagamento, vencimento ou devolução de uma cobrança. */
+export function applyPayment(
+	db: Db,
+	customerId: string,
+	outcome: BillingOutcome,
+	payment: Partial<AsaasPayment>,
+): Promise<BillingResult> {
+	return db.transaction(async (tx) => {
+		const biz = await lockByCustomer(tx, customerId);
+		if (!biz) return IGNORED;
+
+		const plan: Plan =
+			payment.installment || payment.externalReference === ANNUAL_REFERENCE
+				? "annual"
+				: "monthly";
+		const ref = payment.installment ?? payment.subscription ?? payment.id ?? "";
+		const before = payment.id
+			? (
+					await tx
+						.select()
+						.from(billingPayments)
+						.where(eq(billingPayments.asaasPaymentId, payment.id))
+						.limit(1)
+				)[0]
+			: undefined;
+
+		// avisos fora de ordem: "venceu" depois de "pagou", "pagou" depois de
+		// "devolveu" e repetições não mudam nada
+		const rank = { overdue: 0, paid: 1, refunded: 2 };
+		if (before && rank[outcome] <= rank[before.status]) {
+			return {
+				kind: "done",
+				status: biz.subscriptionStatus,
+				businessId: biz.id,
+			};
+		}
+
+		let status = biz.subscriptionStatus;
+		if (outcome === "paid") {
+			await onPaid(tx, biz, plan, ref, payment.dueDate ?? brDate());
+			status = "active";
+		} else if (outcome === "overdue") {
+			const other =
+				payment.subscription &&
+				payment.subscription !== biz.asaasSubscriptionId;
+			// anual que venceu sem pagar e cobrança de assinatura antiga não
+			// mexem em quem está em dia
+			if (neverPaid(biz) || plan === "annual" || other) return IGNORED;
+			if (status === "active") status = "past_due";
+			await tx
+				.update(businesses)
+				.set({ subscriptionStatus: status })
+				.where(eq(businesses.id, biz.id));
+		} else {
+			if (neverPaid(biz)) return IGNORED;
+			// devolver uma cobrança antiga não tira quem já pagou outra depois
+			const [latest] = await tx
+				.select()
+				.from(billingPayments)
+				.where(
+					and(
+						eq(billingPayments.businessId, biz.id),
+						eq(billingPayments.status, "paid"),
+					),
+				)
+				.orderBy(desc(billingPayments.dueDate), desc(billingPayments.createdAt))
+				.limit(1);
+			const current =
+				latest === undefined ||
+				(plan === "annual"
+					? latest.ref === ref
+					: latest.asaasPaymentId === payment.id);
+			if (current) {
+				status = "canceled";
+				await tx
+					.update(businesses)
+					.set({ subscriptionStatus: status, paidUntil: null })
+					.where(eq(businesses.id, biz.id));
+			}
+		}
+
+		if (payment.id) {
+			const row = {
+				status: outcome,
+				valueCents:
+					payment.value === undefined ? null : Math.round(payment.value * 100),
+				dueDate: payment.dueDate ?? null,
+			};
+			await tx
+				.insert(billingPayments)
+				.values({
+					asaasPaymentId: payment.id,
+					businessId: biz.id,
+					plan,
+					ref,
+					...row,
+				})
+				.onConflictDoUpdate({
+					target: billingPayments.asaasPaymentId,
+					set: { ...row, updatedAt: sql`now()` },
+				});
+		}
+		return { kind: "done", status, businessId: biz.id };
+	});
+}
+
+/** A assinatura mensal foi encerrada no Asaas: usa até o fim do que pagou. */
+export function applySubscriptionEnded(
+	db: Db,
+	customerId: string,
+	subscriptionId: string | undefined,
+): Promise<BillingResult> {
+	return db.transaction(async (tx) => {
+		const biz = await lockByCustomer(tx, customerId);
+		if (!biz || neverPaid(biz)) return IGNORED;
+		// encerrou outra (antiga, trocada pelo anual): não mexe na atual
+		if (subscriptionId && subscriptionId !== biz.asaasSubscriptionId) {
+			return IGNORED;
+		}
+		await tx
+			.update(businesses)
+			.set({ subscriptionStatus: "canceled", asaasSubscriptionId: null })
+			.where(eq(businesses.id, biz.id));
+		return { kind: "done", status: "canceled", businessId: biz.id };
+	});
+}
+
+/** Quantas mensalidades desta assinatura já foram pagas. */
+export async function paidMonths(db: Db, biz: Biz): Promise<number> {
+	const [row] = await db
+		.select({ n: count() })
+		.from(billingPayments)
+		.where(
+			and(
+				eq(billingPayments.businessId, biz.id),
+				eq(billingPayments.ref, biz.asaasSubscriptionId as string),
+				eq(billingPayments.status, "paid"),
+			),
+		);
+	return (row as { n: number }).n;
+}

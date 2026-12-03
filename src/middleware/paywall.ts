@@ -26,6 +26,7 @@ export type BusinessGate = {
 	businessId: string;
 	subscriptionStatus: string;
 	trialEndsAt: Date | null;
+	paidUntil: Date | null;
 };
 
 /** Busca o business do usuário logado e indica se a conta pode escrever. */
@@ -56,11 +57,12 @@ export async function loadBusinessGate(
 		/* v8 ignore next -- coluna NOT NULL; guard defensivo p/ legado */
 		subscriptionStatus: biz.subscriptionStatus ?? "incomplete",
 		trialEndsAt: biz.trialEndsAt,
+		paidUntil: biz.paidUntil,
 	};
 }
 
 export function canWrite(gate: BusinessGate): boolean {
-	return hasAccess(gate.subscriptionStatus, gate.trialEndsAt);
+	return hasAccess(gate);
 }
 
 /** 402 quando a conta não pode escrever. Chame DEPOIS do auth middleware. */
@@ -76,12 +78,9 @@ export function requireWritableFactory(databaseUrl: string) {
 			return c.json(
 				{
 					error: "assinatura necessária",
-					// CP-3 (copy canônica da SPEC fim-gratuidade v1.0.0)
-					hint: "Assine para usar o AGENVA — R$ 29,90/mês, preço promocional de lançamento.",
-					subscription_status: effectiveStatus(
-						gate.subscriptionStatus,
-						gate.trialEndsAt,
-					),
+					// sem preço no texto: o valor vem do painel (GET /plans)
+					hint: "Sua assinatura não está em dia. Veja os planos para continuar usando o AGENVA.",
+					subscription_status: effectiveStatus(gate),
 				},
 				402,
 			);

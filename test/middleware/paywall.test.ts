@@ -13,7 +13,12 @@ import { describe, expect, it } from "vitest";
 import { type BusinessGate, canWrite } from "../../src/middleware/paywall.js";
 
 function gate(status: string, trialEndsAt: Date | null): BusinessGate {
-	return { businessId: "b1", subscriptionStatus: status, trialEndsAt };
+	return {
+		businessId: "b1",
+		subscriptionStatus: status,
+		trialEndsAt,
+		paidUntil: null,
+	};
 }
 
 describe("paywall: canWrite (tabela de decisão)", () => {

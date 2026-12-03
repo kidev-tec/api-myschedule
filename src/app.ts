@@ -13,11 +13,13 @@ import {
 import { firebaseAuthMiddleware } from "./middleware/auth.js";
 import { requireWritableFactory } from "./middleware/paywall.js";
 import { adminRoutes } from "./routes/admin.js";
+import { adminBillingRoutes } from "./routes/admin-billing.js";
 import { appointmentRoutes } from "./routes/appointments.js";
 import { asaasSubaccountWebhookRoutes } from "./routes/asaas-subaccount-webhook.js";
 import { asaasWebhookRoutes } from "./routes/asaas-webhook.js";
 import { authSyncRoutes } from "./routes/auth-sync.js";
 import { billingRoutes } from "./routes/billing.js";
+import { billingDailyRoutes } from "./routes/billing-daily.js";
 import { clientsRoutes } from "./routes/clients.js";
 import { docsRoutes } from "./routes/docs.js";
 import { financeRoutes } from "./routes/finance.js";
@@ -70,6 +72,8 @@ export function createApp(opts: {
 		"/v1/p/",
 		"/v1/version",
 		"/v1/apks/",
+		// preços: o site mostra sem login
+		"/v1/plans",
 	];
 	app.use("/v1/*", async (c, next) => {
 		if (publicPaths.some((p) => c.req.path.startsWith(p))) {
@@ -86,6 +90,7 @@ export function createApp(opts: {
 	const requirePlatformAdmin = requirePlatformAdminFactory(opts.databaseUrl);
 	app.use("/v1/admin/*", (c, next) => requirePlatformAdmin(c as never, next));
 	app.route("/v1/admin", adminRoutes(opts.databaseUrl));
+	app.route("/v1/admin", adminBillingRoutes(opts.databaseUrl));
 
 	// Suspensão (SPEC-admin decisões #5): toda /v1/* autenticada não-admin
 	// verifica businesses.suspended_at. Usuário sem espelho no Postgres passa
@@ -159,6 +164,7 @@ export function createApp(opts: {
 	// Logo pública (sem auth — o link de agendamento usa) + rotas internas
 	app.route("/v1", logoRoutes(opts.databaseUrl));
 	app.route("/v1", internalRoutes(opts.databaseUrl));
+	app.route("/v1", billingDailyRoutes(opts.databaseUrl));
 	app.route("/v1", schoolRoutes(opts.databaseUrl));
 
 	// Billing Asaas (RF-14) — checkout authed, ISENTO do gate de escrita

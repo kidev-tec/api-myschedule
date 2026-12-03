@@ -14,6 +14,7 @@ export type NotificationType =
 	| "new_booking" // cliente agendou pelo link
 	| "client_confirmed" // cliente confirmou presença pelo link
 	| "client_canceled" // cliente cancelou pelo link
+	| "billing" // vencimento da assinatura
 	| "reminder" // lembrete de agendamento (24h antes)
 	| "waitlist" // vaga abriu num dia com lista de espera
 	// 0026: vínculos agregador ↔ profissional (data.link_id)

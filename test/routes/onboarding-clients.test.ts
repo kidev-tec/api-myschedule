@@ -968,7 +968,7 @@ describe("/v1/clients", () => {
 		};
 		expect(postBody.error).toBe("assinatura necessária");
 		expect(postBody.hint).toBe(
-			"Assine para usar o AGENVA — R$ 29,90/mês, preço promocional de lançamento.",
+			"Sua assinatura não está em dia. Veja os planos para continuar usando o AGENVA.",
 		);
 		expect(postBody.subscription_status).toBe("incomplete");
 		// PATCH também

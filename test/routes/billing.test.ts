@@ -117,21 +117,8 @@ describe("POST /v1/billing/checkout", () => {
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
 
-	it("503 com chave mas ASAAS_PLAN_VALUE inválido", async () => {
-		vi.stubEnv("ASAAS_API_KEY", "k");
-		vi.stubEnv("ASAAS_PLAN_VALUE", "abc");
-		const u = await createUser("Pro Teste Billing cfg");
-		const res = await app.request("/v1/billing/checkout", {
-			method: "POST",
-			headers: { "content-type": "application/json", ...authed(u) },
-			body: JSON.stringify({ cpf_cnpj: "20447670824" }),
-		});
-		expect(res.status).toBe(503);
-	});
-
 	it("400 sem cpf_cnpj no body", async () => {
 		vi.stubEnv("ASAAS_API_KEY", "k");
-		vi.stubEnv("ASAAS_PLAN_VALUE", "2990");
 		const u = await createUser("Pro Teste Billing NoCpf");
 		const res = await app.request("/v1/billing/checkout", {
 			method: "POST",
@@ -144,7 +131,6 @@ describe("POST /v1/billing/checkout", () => {
 
 	it("body JSON quebrado → 400 pelo catch do json()", async () => {
 		vi.stubEnv("ASAAS_API_KEY", "k");
-		vi.stubEnv("ASAAS_PLAN_VALUE", "2990");
 		const u = await createUser("Pro Teste Billing BadJson");
 		const res = await app.request("/v1/billing/checkout", {
 			method: "POST",
@@ -157,7 +143,6 @@ describe("POST /v1/billing/checkout", () => {
 
 	it("feliz: cria customer+subscription, persiste ids e devolve invoiceUrl", async () => {
 		vi.stubEnv("ASAAS_API_KEY", "k");
-		vi.stubEnv("ASAAS_PLAN_VALUE", "2990");
 		const u = await createUser("Pro Teste Billing Ok");
 
 		// 1ª chamada = customers, 2ª = subscriptions
@@ -222,7 +207,6 @@ describe("POST /v1/billing/checkout", () => {
 
 	it("reusa o asaas_customer_id existente (1 chamada de rede)", async () => {
 		vi.stubEnv("ASAAS_API_KEY", "k");
-		vi.stubEnv("ASAAS_PLAN_VALUE", "2990");
 		const u = await createUser("Pro Teste Billing Reuse");
 		const db = getDb(DATABASE_URL);
 		await db
@@ -261,7 +245,6 @@ describe("POST /v1/billing/checkout", () => {
 
 	it("409 quando o business já tem assinatura", async () => {
 		vi.stubEnv("ASAAS_API_KEY", "k");
-		vi.stubEnv("ASAAS_PLAN_VALUE", "2990");
 		const u = await createUser("Pro Teste Billing Dup");
 		const db = getDb(DATABASE_URL);
 		await db
@@ -284,7 +267,6 @@ describe("POST /v1/billing/checkout", () => {
 	/** Conta com degustação vencida que já criou a assinatura e não pagou. */
 	async function unpaid(name: string, trial = "now() - interval '1 day'") {
 		vi.stubEnv("ASAAS_API_KEY", "k");
-		vi.stubEnv("ASAAS_PLAN_VALUE", "2990");
 		const u = await createUser(name);
 		await sql`UPDATE businesses SET subscription_status = 'pilot',
 			trial_ends_at = ${sql.unsafe(trial)}, asaas_customer_id = 'cus_old',
@@ -372,7 +354,6 @@ describe("POST /v1/billing/checkout", () => {
 
 	it("503 quando o Asaas falha (sem vazar erro interno)", async () => {
 		vi.stubEnv("ASAAS_API_KEY", "k");
-		vi.stubEnv("ASAAS_PLAN_VALUE", "2990");
 		const u = await createUser("Pro Teste Billing Fail");
 		fetchMock.mockResolvedValue(new Response("boom", { status: 500 }));
 
@@ -389,7 +370,6 @@ describe("POST /v1/billing/checkout", () => {
 
 	it("usa bankSlipUrl quando o payment não tem invoiceUrl", async () => {
 		vi.stubEnv("ASAAS_API_KEY", "k");
-		vi.stubEnv("ASAAS_PLAN_VALUE", "2990");
 		const u = await createUser("Pro Teste Billing Slip");
 		// payments sem invoiceUrl, sem bankSlipUrl, e data vazio → null
 		fetchMock
@@ -420,7 +400,6 @@ describe("POST /v1/billing/checkout", () => {
 		timeout: 30000,
 	}, async () => {
 		vi.stubEnv("ASAAS_API_KEY", "k");
-		vi.stubEnv("ASAAS_PLAN_VALUE", "2990");
 		const u = await createUser("Pro Teste Billing PayErr");
 		fetchMock
 			.mockResolvedValueOnce(
@@ -444,7 +423,6 @@ describe("POST /v1/billing/checkout", () => {
 		timeout: 30000,
 	}, async () => {
 		vi.stubEnv("ASAAS_API_KEY", "k");
-		vi.stubEnv("ASAAS_PLAN_VALUE", "2990");
 		const u = await createUser("Pro Teste Billing Null");
 		fetchMock
 			.mockResolvedValueOnce(

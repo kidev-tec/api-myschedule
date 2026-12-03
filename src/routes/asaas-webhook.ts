@@ -3,16 +3,21 @@
  *
  * POST /webhooks/asaas — PÚBLICO (o Asaas não tem nosso Firebase).
  * Auth: header asaas-access-token vs ASAAS_WEBHOOK_TOKEN (constant-time).
- * O webhook é a ÚNICA fonte de verdade do subscription_status.
+ * A conferência diária (billing-daily) cobre avisos que se perderem.
  * Nunca responder 4xx pro Asaas em evento tratável (evita retry loop):
  * evento desconhecido/customer desconhecido → 200 com log.
  */
 
 import { timingSafeEqual } from "node:crypto";
-import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { type Db, getDb } from "../db/connection.js";
-import { businesses } from "../db/schema.js";
+import type { AsaasPayment } from "../services/asaas.js";
+import { alertAdmins } from "../services/billing-notices.js";
+import {
+	applyPayment,
+	applySubscriptionEnded,
+	type BillingOutcome,
+} from "../services/billing-state.js";
 import type { AppEnv } from "../types.js";
 
 /**
@@ -24,21 +29,28 @@ import type { AppEnv } from "../types.js";
  * aceito só por compatibilidade com o que já estava no código.
  */
 export function eventToStatus(event: string): string | null {
-	switch (event.replaceAll(".", "_")) {
-		case "PAYMENT_CONFIRMED":
-		case "PAYMENT_RECEIVED":
-			return "active";
-		case "PAYMENT_OVERDUE":
-			return "past_due";
-		case "PAYMENT_REFUNDED":
-		case "SUBSCRIPTION_INACTIVATED":
-		case "SUBSCRIPTION_DELETED":
-		case "SUBSCRIPTION_CANCELED": // legado (com ponto) — não é evento oficial
-			return "canceled";
-		default:
-			return null;
-	}
+	const outcome = OUTCOMES[event.replaceAll(".", "_")];
+	return outcome ? STATUS[outcome] : null;
 }
+
+const STATUS = {
+	paid: "active",
+	overdue: "past_due",
+	refunded: "canceled",
+	ended: "canceled",
+} as const;
+
+const OUTCOMES: Record<string, BillingOutcome | "ended"> = {
+	PAYMENT_CONFIRMED: "paid",
+	PAYMENT_RECEIVED: "paid",
+	PAYMENT_OVERDUE: "overdue",
+	PAYMENT_REFUNDED: "refunded",
+	// cliente contestou no cartão: bloqueia e avisa o painel
+	PAYMENT_CHARGEBACK_REQUESTED: "refunded",
+	SUBSCRIPTION_INACTIVATED: "ended",
+	SUBSCRIPTION_DELETED: "ended",
+	SUBSCRIPTION_CANCELED: "ended", // legado (com ponto) — não é evento oficial
+};
 
 function tokenMatches(expected: string | undefined, received: string): boolean {
 	if (!expected) return false;
@@ -63,56 +75,43 @@ export function asaasWebhookRoutes(databaseUrl: string) {
 
 		const body = (await c.req.json().catch(() => null)) as {
 			event?: string;
-			payment?: { customer?: string };
-			subscription?: { customer?: string };
+			payment?: Partial<AsaasPayment>;
+			subscription?: { id?: string; customer?: string };
 		} | null;
 
 		const event = typeof body?.event === "string" ? body.event : "";
-		const status = eventToStatus(event);
-		if (status === null) {
+		const name = event.replaceAll(".", "_");
+		const outcome = OUTCOMES[name];
+		if (!outcome) {
 			console.log(`[webhook-asaas] evento ignorado: ${event || "(vazio)"}`);
 			return c.json({ ok: true, ignored: true });
 		}
 
-		const customerId = body?.payment?.customer ?? body?.subscription?.customer;
+		const customerId = (body?.payment ?? body?.subscription)?.customer;
 		if (typeof customerId !== "string" || customerId === "") {
 			console.log(`[webhook-asaas] ${event} sem customer — ignorado`);
 			return c.json({ ok: true, ignored: true });
 		}
 
-		const biz = (
-			await db
-				.select({ id: businesses.id, status: businesses.subscriptionStatus })
-				.from(businesses)
-				.where(eq(businesses.asaasCustomerId, customerId))
-				.limit(1)
-		)[0];
-		if (!biz) {
-			// customer que não é nosso (ex: outro ambiente) — nunca 4xx
-			console.log(
-				`[webhook-asaas] customer ${customerId} desconhecido — ignorado`,
-			);
+		const result =
+			outcome === "ended"
+				? await applySubscriptionEnded(db, customerId, body?.subscription?.id)
+				: await applyPayment(
+						db,
+						customerId,
+						outcome,
+						body?.payment as Partial<AsaasPayment>,
+					);
+		if (result.kind === "ignored") {
+			// cliente de outro ambiente, conta que nunca pagou ou cobrança antiga
+			console.log(`[webhook-asaas] ${event} sem efeito`);
 			return c.json({ ok: true, ignored: true });
 		}
-
-		// Quem nunca pagou não perde a degustação por uma cobrança vencida ou
-		// cancelada, nem sai da tela de assinatura (past_due/canceled entram
-		// no app em modo leitura).
-		const neverPaid = biz.status === "pilot" || biz.status === "incomplete";
-		if (neverPaid && status !== "active") {
-			console.log(`[webhook-asaas] ${biz.id}: ${event} sem assinatura paga`);
-			return c.json({ ok: true, ignored: true });
+		if (name === "PAYMENT_CHARGEBACK_REQUESTED") {
+			await alertAdmins(databaseUrl, result.businessId);
 		}
-
-		// Idempotência: estado já é o esperado → sem UPDATE (evento repetido)
-		if (biz.status !== status) {
-			await db
-				.update(businesses)
-				.set({ subscriptionStatus: status })
-				.where(eq(businesses.id, biz.id));
-			console.log(`[webhook-asaas] ${biz.id}: ${biz.status} → ${status}`);
-		}
-		return c.json({ ok: true, status });
+		console.log(`[webhook-asaas] ${result.businessId}: ${result.status}`);
+		return c.json({ ok: true, status: result.status });
 	});
 
 	return routes;

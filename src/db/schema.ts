@@ -108,6 +108,16 @@ export const businesses = pgTable("businesses", {
 	// O webhook (Fase B) usa asaas_customer_id pra achar o business.
 	asaasCustomerId: varchar("asaas_customer_id", { length: 64 }),
 	asaasSubscriptionId: varchar("asaas_subscription_id", { length: 64 }),
+	// 0040: plano contratado. paid_until NULL = sem validade conhecida (legado).
+	plan: varchar("plan", { length: 10 }).$type<"monthly" | "annual">(),
+	paidUntil: timestamp("paid_until", { withTimezone: true }),
+	planPriceCents: integer("plan_price_cents"),
+	planRegularCents: integer("plan_regular_cents"),
+	// meses com preço promocional; NULL = não acaba (ou já voltou ao normal)
+	promoCycles: integer("promo_cycles"),
+	// cobrança/parcelamento do plano anual no Asaas
+	annualRef: varchar("annual_ref", { length: 64 }),
+	annualInstallments: integer("annual_installments"),
 	// Endereço (F1, migration 0013): onde o atendimento acontece — mostrado
 	// na página pública de booking. Campos separados pra futura integração
 	// com mapas/rota. Todos opcionais (business online/externo não tem).
@@ -726,4 +736,72 @@ export const adminAuditLog = pgTable(
 		index("admin_audit_log_target_idx").on(t.targetType, t.targetId),
 		index("admin_audit_log_who_idx").on(t.whoUserId, t.occurredAt),
 	],
+);
+
+/** 0040: preços padrão e juros do parcelamento (linha única). */
+export const billingSettings = pgTable("billing_settings", {
+	id: integer("id").primaryKey().default(1),
+	monthlyCents: integer("monthly_cents").notNull(),
+	annualCents: integer("annual_cents").notNull(),
+	installmentRates: jsonb("installment_rates")
+		.$type<Record<string, number>>()
+		.notNull()
+		.default({}),
+	updatedAt: timestamp("updated_at", { withTimezone: true })
+		.notNull()
+		.defaultNow(),
+});
+
+/** 0040: promoções (só uma vale por vez — a API recusa datas cruzadas). */
+export const billingPromotions = pgTable("billing_promotions", {
+	id: uuid("id").defaultRandom().primaryKey(),
+	name: varchar("name", { length: 80 }).notNull(),
+	message: varchar("message", { length: 120 }).notNull(),
+	monthlyCents: integer("monthly_cents"),
+	annualCents: integer("annual_cents"),
+	monthlyCycles: integer("monthly_cycles"),
+	startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+	endsAt: timestamp("ends_at", { withTimezone: true }),
+	enabled: boolean("enabled").notNull().default(false),
+	createdAt: timestamp("created_at", { withTimezone: true })
+		.notNull()
+		.defaultNow(),
+	updatedAt: timestamp("updated_at", { withTimezone: true })
+		.notNull()
+		.defaultNow(),
+});
+
+/** 0040: cobranças da assinatura já vistas (avisos repetidos não somam). */
+export const billingPayments = pgTable("billing_payments", {
+	asaasPaymentId: varchar("asaas_payment_id", { length: 64 }).primaryKey(),
+	businessId: uuid("business_id")
+		.notNull()
+		.references(() => businesses.id, { onDelete: "cascade" }),
+	plan: varchar("plan", { length: 10 }).$type<"monthly" | "annual">().notNull(),
+	ref: varchar("ref", { length: 64 }).notNull(),
+	status: varchar("status", { length: 12 })
+		.$type<"paid" | "overdue" | "refunded">()
+		.notNull(),
+	valueCents: integer("value_cents"),
+	dueDate: date("due_date"),
+	createdAt: timestamp("created_at", { withTimezone: true })
+		.notNull()
+		.defaultNow(),
+	updatedAt: timestamp("updated_at", { withTimezone: true })
+		.notNull()
+		.defaultNow(),
+});
+
+/** 0040: avisos de vencimento já enviados. */
+export const billingNotices = pgTable(
+	"billing_notices",
+	{
+		businessId: uuid("business_id")
+			.notNull()
+			.references(() => businesses.id, { onDelete: "cascade" }),
+		paidUntil: timestamp("paid_until", { withTimezone: true }).notNull(),
+		step: integer("step").notNull(),
+		sentAt: timestamp("sent_at", { withTimezone: true }).notNull().defaultNow(),
+	},
+	(t) => [primaryKey({ columns: [t.businessId, t.paidUntil, t.step] })],
 );
