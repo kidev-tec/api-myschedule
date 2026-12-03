@@ -40,7 +40,7 @@ async function asaasFetch<T>(
 	config: AsaasConfig,
 	path: string,
 	body?: unknown,
-	method: "POST" | "GET" = "POST",
+	method: "POST" | "GET" | "DELETE" = "POST",
 ): Promise<T> {
 	const resp = await fetch(`${config.baseUrl}${path}`, {
 		method,
@@ -141,4 +141,24 @@ export async function getSubscriptionState(
 	return open?.invoiceUrl
 		? { kind: "payable", invoiceUrl: open.invoiceUrl }
 		: { kind: "processing" };
+}
+
+/**
+ * Cancela a assinatura. O Asaas também apaga as cobranças pendentes/vencidas
+ * dela. Já não existir lá (404) conta como cancelada.
+ */
+export async function cancelSubscription(
+	config: AsaasConfig,
+	subscriptionId: string,
+): Promise<void> {
+	try {
+		await asaasFetch(
+			config,
+			`/v3/subscriptions/${subscriptionId}`,
+			undefined,
+			"DELETE",
+		);
+	} catch (e) {
+		if (!String(e).includes("Asaas 404")) throw e;
+	}
 }

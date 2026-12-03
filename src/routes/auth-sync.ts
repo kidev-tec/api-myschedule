@@ -34,6 +34,7 @@ import {
 	workingHours,
 } from "../db/schema.js";
 import { newAccountTrial } from "../domain/access.js";
+import { cancelSubscription, loadAsaasConfig } from "../services/asaas.js";
 import type { AppEnv } from "../types.js";
 
 export function slugify(name: string): string {
@@ -168,6 +169,9 @@ export function authSyncRoutes(databaseUrl: string) {
 	 * (best-effort: se falhar, o Postgres já está limpo e o login seguinte
 	 * recria um user órfão novo via sync — nunca trava a exclusão).
 	 *
+	 * Antes de tudo cancela a assinatura no Asaas: sem a conta, a pessoa não
+	 * teria como parar a cobrança. Se o cancelamento falhar, nada é apagado.
+	 *
 	 * App chama com confirmação dupla (digitar EXCLUIR) — ver settings_page.
 	 */
 	routes.delete("/auth/account", async (c) => {
@@ -182,6 +186,30 @@ export function authSyncRoutes(databaseUrl: string) {
 		/* v8 ignore next -- atingível (teste 404 abaixo cobre), mas o v8 coverage
 		   com pool: forks desloca coveredBy entre workers neste arquivo */
 		if (!me) return c.json({ error: "Usuário não encontrado" }, 404);
+
+		const biz = (
+			await db
+				.select({ subscriptionId: businesses.asaasSubscriptionId })
+				.from(businesses)
+				.where(eq(businesses.id, me.businessId))
+				.limit(1)
+		)[0]!;
+		if (biz.subscriptionId) {
+			try {
+				const config = loadAsaasConfig(process.env);
+				if (!config) throw new Error("ASAAS_API_KEY ausente");
+				await cancelSubscription(config, biz.subscriptionId);
+			} catch (e) {
+				console.error("[conta] falha ao cancelar a assinatura no Asaas:", e);
+				return c.json(
+					{
+						error:
+							"Não conseguimos cancelar sua assinatura agora, então sua conta não foi excluída. Tente de novo em alguns minutos.",
+					},
+					503,
+				);
+			}
+		}
 
 		await db.transaction(async (tx) => {
 			// ordem FK: netos → filhos → business/user por último
