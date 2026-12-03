@@ -95,6 +95,15 @@ export function asaasWebhookRoutes(databaseUrl: string) {
 			return c.json({ ok: true, ignored: true });
 		}
 
+		// Quem nunca pagou não perde a degustação por uma cobrança vencida ou
+		// cancelada, nem sai da tela de assinatura (past_due/canceled entram
+		// no app em modo leitura).
+		const neverPaid = biz.status === "pilot" || biz.status === "incomplete";
+		if (neverPaid && status !== "active") {
+			console.log(`[webhook-asaas] ${biz.id}: ${event} sem assinatura paga`);
+			return c.json({ ok: true, ignored: true });
+		}
+
 		// Idempotência: estado já é o esperado → sem UPDATE (evento repetido)
 		if (biz.status !== status) {
 			await db

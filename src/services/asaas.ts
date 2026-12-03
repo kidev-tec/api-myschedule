@@ -39,8 +39,8 @@ export function loadAsaasConfig(
 async function asaasFetch<T>(
 	config: AsaasConfig,
 	path: string,
-	body: unknown,
-	method: "POST" = "POST",
+	body?: unknown,
+	method: "POST" | "GET" = "POST",
 ): Promise<T> {
 	const resp = await fetch(`${config.baseUrl}${path}`, {
 		method,
@@ -48,7 +48,7 @@ async function asaasFetch<T>(
 			"Content-Type": "application/json",
 			access_token: config.apiKey,
 		},
-		body: JSON.stringify(body),
+		...(method === "POST" ? { body: JSON.stringify(body) } : {}),
 	});
 	if (!resp.ok) {
 		const detail = await resp.text().catch(() => "");
@@ -101,4 +101,44 @@ export function createSubscription(
 		nextDueDate: input.nextDueDate,
 		cycle: "MONTHLY",
 	});
+}
+
+export type SubscriptionState =
+	| { kind: "payable"; invoiceUrl: string } // cobrança em aberto
+	| { kind: "processing" } // sem cobrança em aberto (pagamento em análise)
+	| { kind: "gone" }; // não existe mais no Asaas: pode criar outra
+
+/** Situação de uma assinatura já criada (cliente voltou sem ter pago). */
+export async function getSubscriptionState(
+	config: AsaasConfig,
+	subscriptionId: string,
+): Promise<SubscriptionState> {
+	let sub: { status?: string; deleted?: boolean };
+	try {
+		sub = await asaasFetch(
+			config,
+			`/v3/subscriptions/${subscriptionId}`,
+			undefined,
+			"GET",
+		);
+	} catch (e) {
+		if (String(e).includes("Asaas 404")) return { kind: "gone" };
+		throw e;
+	}
+	if (sub.deleted || sub.status !== "ACTIVE") return { kind: "gone" };
+
+	const payments = await asaasFetch<{
+		data: { status: string; invoiceUrl?: string }[];
+	}>(
+		config,
+		`/v3/payments?subscription=${subscriptionId}&limit=20`,
+		undefined,
+		"GET",
+	);
+	const open = payments.data.find(
+		(p) => p.invoiceUrl && ["PENDING", "OVERDUE"].includes(p.status),
+	);
+	return open?.invoiceUrl
+		? { kind: "payable", invoiceUrl: open.invoiceUrl }
+		: { kind: "processing" };
 }

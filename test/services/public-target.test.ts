@@ -18,10 +18,10 @@ describe("public-target: canWrite (tabela de decisão)", () => {
 		expect(canWrite("active", past)).toBe(true);
 	});
 
-	it("pilot → true (SPEC §3.1: agenda normal, com ou sem data)", () => {
+	it("pilot → sem data não vence; com data vale até ela", () => {
 		expect(canWrite("pilot", null)).toBe(true);
 		expect(canWrite("pilot", future)).toBe(true);
-		expect(canWrite("pilot", past)).toBe(true);
+		expect(canWrite("pilot", past)).toBe(false);
 	});
 
 	it("incomplete → false (não-pagante não recebe booking)", () => {

@@ -278,6 +278,98 @@ describe("POST /v1/billing/checkout", () => {
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
 
+	const json = (body: unknown, status = 200) =>
+		new Response(JSON.stringify(body), { status });
+
+	/** Conta com degustação vencida que já criou a assinatura e não pagou. */
+	async function unpaid(name: string, trial = "now() - interval '1 day'") {
+		vi.stubEnv("ASAAS_API_KEY", "k");
+		vi.stubEnv("ASAAS_PLAN_VALUE", "2990");
+		const u = await createUser(name);
+		await sql`UPDATE businesses SET subscription_status = 'pilot',
+			trial_ends_at = ${sql.unsafe(trial)}, asaas_customer_id = 'cus_old',
+			asaas_subscription_id = 'sub_old' WHERE id = ${await businessIdOf(u)}`;
+		return () =>
+			app.request("/v1/billing/checkout", {
+				method: "POST",
+				headers: { "content-type": "application/json", ...authed(u) },
+				body: JSON.stringify({ cpf_cnpj: "20447670824" }),
+			});
+	}
+
+	it("voltou sem pagar → 200 com a mesma cobrança em aberto", async () => {
+		const checkout = await unpaid("Pro Teste Billing Volta");
+		fetchMock
+			.mockResolvedValueOnce(json({ status: "ACTIVE", deleted: false }))
+			.mockResolvedValueOnce(
+				json({
+					data: [
+						{ status: "CONFIRMED", invoiceUrl: "https://pay/paga" },
+						{ status: "PENDING", invoiceUrl: "https://pay/aberta" },
+					],
+				}),
+			);
+		const res = await checkout();
+		expect(res.status).toBe(200);
+		expect(await res.json()).toEqual({ invoiceUrl: "https://pay/aberta" });
+		expect(fetchMock).toHaveBeenCalledTimes(2);
+		expect(fetchMock.mock.calls[0]?.[1]?.body).toBeUndefined();
+	});
+
+	it("sem cobrança em aberto → 409 pedindo para aguardar", async () => {
+		const checkout = await unpaid("Pro Teste Billing Process");
+		fetchMock
+			.mockResolvedValueOnce(json({ status: "ACTIVE" }))
+			.mockResolvedValueOnce(
+				json({ data: [{ status: "CONFIRMED", invoiceUrl: "https://x" }] }),
+			);
+		const res = await checkout();
+		expect(res.status).toBe(409);
+		expect(await res.json()).toMatchObject({
+			error: expect.stringContaining("processada"),
+		});
+	});
+
+	it.each([
+		["removida", { status: "ACTIVE", deleted: true }, 200],
+		["inativa", { status: "INACTIVE" }, 200],
+		["inexistente", {}, 404],
+	])("assinatura %s no Asaas → cria outra", async (label, body, status) => {
+		const checkout = await unpaid(`Pro Teste Billing ${label}`);
+		fetchMock
+			.mockResolvedValueOnce(json(body, status))
+			.mockResolvedValueOnce(json({ id: "cus_old" }))
+			.mockResolvedValueOnce(json({ id: "sub_2" }))
+			.mockResolvedValueOnce(json({ data: [{ invoiceUrl: "https://n" }] }));
+		const res = await checkout();
+		expect(res.status).toBe(201);
+		expect(await res.json()).toEqual({ invoiceUrl: "https://n" });
+	});
+
+	it("Asaas fora do ar ao consultar a assinatura → 503, não cria outra", async () => {
+		const checkout = await unpaid("Pro Teste Billing Off");
+		fetchMock.mockResolvedValueOnce(json({}, 500));
+		expect((await checkout()).status).toBe(503);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("assinou durante a degustação → 1º vencimento no fim dela", async () => {
+		const checkout = await unpaid(
+			"Pro Teste Billing Antes",
+			"now() + interval '5 days'",
+		);
+		fetchMock
+			.mockResolvedValueOnce(json({ deleted: true }))
+			.mockResolvedValueOnce(json({ id: "cus_old" }))
+			.mockResolvedValueOnce(json({ id: "sub_3" }))
+			.mockResolvedValueOnce(json({ data: [{ invoiceUrl: "https://n" }] }));
+		expect((await checkout()).status).toBe(201);
+		const sent = JSON.parse(fetchMock.mock.calls[2]?.[1]?.body as string);
+		const days = (Date.parse(sent.nextDueDate) - Date.now()) / 86_400_000;
+		expect(days).toBeGreaterThan(3.9);
+		expect(days).toBeLessThanOrEqual(5);
+	});
+
 	it("503 quando o Asaas falha (sem vazar erro interno)", async () => {
 		vi.stubEnv("ASAAS_API_KEY", "k");
 		vi.stubEnv("ASAAS_PLAN_VALUE", "2990");

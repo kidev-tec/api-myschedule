@@ -28,6 +28,7 @@ import {
 	users,
 	workingHours,
 } from "../db/schema.js";
+import { effectiveStatus } from "../domain/access.js";
 import { isValidBufferMin, isValidDurationMin } from "../domain/duration.js";
 import {
 	activeKitsWith,
@@ -380,7 +381,10 @@ export function meRoutes(databaseUrl: string) {
 			slug: biz.slug,
 			business_type: biz.businessType,
 			timezone: biz.timezone,
-			subscription_status: biz.subscriptionStatus,
+			subscription_status: effectiveStatus(
+				biz.subscriptionStatus,
+				biz.trialEndsAt,
+			),
 			trial_ends_at: biz.trialEndsAt,
 			logo_url: biz.logoData ? `/v1/businesses/${biz.slug}/logo` : null,
 			theme_color: biz.themeColor,

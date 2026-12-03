@@ -9,6 +9,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { getAuth } from "firebase-admin/auth";
 import type { Db } from "../db/connection.js";
 import { businesses, users } from "../db/schema.js";
+import { newAccountTrial } from "../domain/access.js";
 import type { AuthUser } from "../middleware/auth.js";
 
 /** Chave do lock que põe os cadastros em fila (valor arbitrário e fixo). */
@@ -71,7 +72,13 @@ export async function provisionUser(
 					.where(eq(businesses.id, existing.businessId))
 					.limit(1)
 			)[0]!;
-			return { user: existing, business };
+			// Perdeu a corrida: não descarta o nome/e-mail que veio agora.
+			const fresh = {
+				name: opts.name ?? existing.name,
+				email: authUser.email ?? existing.email,
+			};
+			await tx.update(users).set(fresh).where(eq(users.id, existing.id));
+			return { user: { ...existing, ...fresh }, business };
 		}
 
 		// uid no slug garante unicidade mesmo com nomes iguais
@@ -100,8 +107,8 @@ export async function provisionUser(
 					name: bizName,
 					slug,
 					...(opts.segment ? { businessType: opts.segment } : {}),
-					// fim da gratuidade (SPEC v1.0.0): nasce sem trial
-					subscriptionStatus: "incomplete",
+					// conta nova: 7 dias de degustação, depois só assinando
+					...newAccountTrial(),
 				})
 				.returning()
 		)[0]!;

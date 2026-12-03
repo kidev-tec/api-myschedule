@@ -72,7 +72,7 @@ afterAll(async () => {
 });
 
 describe("POST /v1/auth/sync (Postgres real)", () => {
-	it("cria business + user no 1º sync (201), status 'incomplete' sem trial_ends_at (fim da gratuidade)", async () => {
+	it("cria business + user no 1º sync (201), com 7 dias de degustação", async () => {
 		const h = authed(uid());
 		const res = await syncUser(h, "Pro Teste Primeiro");
 		expect(res.status).toBe(201);
@@ -85,8 +85,12 @@ describe("POST /v1/auth/sync (Postgres real)", () => {
 			};
 		};
 		expect(body.user.role).toBe("owner");
-		expect(body.business.subscriptionStatus).toBe("incomplete");
-		expect(body.business.trialEndsAt).toBeNull();
+		expect(body.business.subscriptionStatus).toBe("pilot");
+		const days =
+			(new Date(body.business.trialEndsAt ?? 0).getTime() - Date.now()) /
+			86_400_000;
+		expect(days).toBeGreaterThan(6.99);
+		expect(days).toBeLessThanOrEqual(7);
 		expect(body.business.slug).toMatch(/^pro-teste-primeiro-/);
 	});
 

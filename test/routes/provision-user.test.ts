@@ -48,7 +48,7 @@ afterAll(async () => {
 });
 
 describe("GET /me cria a conta que falta", () => {
-	it("cria com assinatura pendente e libera as finanças", async () => {
+	it("cria com 7 dias de degustação e libera as finanças", async () => {
 		const { uid, headers } = login("Ana Prov");
 		const before = await app.request("/v1/finance/cash/current", { headers });
 		expect(before.status).toBe(403);
@@ -56,7 +56,8 @@ describe("GET /me cria a conta que falta", () => {
 		const res = await app.request("/v1/me", { headers });
 		expect(res.status).toBe(200);
 		expect(await res.json()).toMatchObject({
-			subscription_status: "incomplete",
+			subscription_status: "pilot",
+			trial_ends_at: expect.any(String),
 			onboarding_complete: false,
 		});
 		expect(await rows(uid)).toHaveLength(1);
@@ -82,10 +83,18 @@ describe("GET /me cria a conta que falta", () => {
 		const db = getDb(DATABASE_URL);
 		const auth = { uid, email: undefined, name: "Eva Prov" };
 		const first = await provisionUser(db, auth);
-		const second = await provisionUser(db, auth);
+		const second = await provisionUser(
+			db,
+			{ ...auth, email: "eva@t.com" },
+			{ name: "Eva Nova" },
+		);
+		const third = await provisionUser(db, auth);
 		expect(second.user.id).toBe(first.user.id);
 		expect(second.business.id).toBe(first.business.id);
-		expect(second.user.email).toBe("");
+		expect(first.user.email).toBe("");
+		expect(second.user).toMatchObject({ name: "Eva Nova", email: "eva@t.com" });
+		// sem nome/e-mail novos, mantém os salvos
+		expect(third.user).toMatchObject({ name: "Eva Nova", email: "eva@t.com" });
 	});
 
 	it("homônimos simultâneos: os dois entram", async () => {

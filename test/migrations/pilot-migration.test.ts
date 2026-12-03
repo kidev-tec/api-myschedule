@@ -58,3 +58,16 @@ describe("0029 — migration piloto (trial → pilot)", () => {
 		expect(await status()).toEqual(expected);
 	});
 });
+
+describe("0039 — grupo piloto antigo não vence", () => {
+	it("limpa a data só de quem é 'pilot'", async () => {
+		await sql`CREATE TEMP TABLE businesses (id text PRIMARY KEY, subscription_status varchar(20) NOT NULL, trial_ends_at timestamptz)`;
+		await sql`
+      INSERT INTO businesses VALUES
+        ('a', 'pilot', '2026-01-01'), ('b', 'active', '2026-01-01')`;
+		await sql.unsafe(migration("0039_pilot_sem_prazo.sql"));
+		const rows =
+			await sql`SELECT id FROM pg_temp.businesses WHERE trial_ends_at IS NULL`;
+		expect(rows.map((r) => r.id)).toEqual(["a"]);
+	});
+});

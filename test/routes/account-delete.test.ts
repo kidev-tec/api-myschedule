@@ -183,6 +183,40 @@ describe("DELETE /v1/auth/account", () => {
 		}
 	});
 
+	it.each(["incomplete", "canceled", "past_due"])(
+		"sem assinatura em dia (%s) exclui a conta (LGPD)",
+		async (status) => {
+			const h = authed(uid());
+			const u = h.Authorization.slice("Bearer ".length);
+			await app.request("/v1/auth/sync", {
+				method: "POST",
+				headers: { "content-type": "application/json", ...h },
+				body: JSON.stringify({ name: `Pro AccDel ${status}` }),
+			});
+			const bizId = await bizIdOf(u);
+			await sql`UPDATE businesses SET subscription_status = ${status} WHERE id = ${bizId}`;
+			// o paywall segue valendo para o resto
+			const write = await app.request("/v1/services", {
+				method: "POST",
+				headers: { "content-type": "application/json", ...h },
+				body: JSON.stringify({ name: "X", duration_min: 30, price_cents: 0 }),
+			});
+			expect(write.status).toBe(402);
+
+			deleteSpy.mockClear();
+			const res = await app.request("/v1/auth/account", {
+				method: "DELETE",
+				headers: h,
+			});
+			expect(res.status).toBe(200);
+			expect(await bizIdOf(u)).toBe("");
+			expect(
+				await sql`SELECT 1 FROM businesses WHERE id = ${bizId}`,
+			).toHaveLength(0);
+			expect(deleteSpy).toHaveBeenCalledWith(u);
+		},
+	);
+
 	it("rota exige auth (401 sem token)", async () => {
 		const res = await app.request("/v1/auth/account", { method: "DELETE" });
 		expect(res.status).toBe(401);

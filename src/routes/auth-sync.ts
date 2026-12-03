@@ -3,8 +3,8 @@
  *
  * Chamado pelo app no 1º login (e a cada login para refresh do perfil).
  * Fluxo: middleware já validou o ID token → aqui fazemos upsert por
- * firebase_uid. Se o usuário é novo, cria também o business com status
- * 'incomplete' (fim da gratuidade — SPEC v1.0.0)
+ * firebase_uid. Se o usuário é novo, cria também o business com
+ * 7 dias de degustação (domain/access.ts)
  * — o MVP trata 1 profissional = 1 business (multi-profissional no mesmo
  * business entra em F2 via convite).
  *

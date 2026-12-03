@@ -18,6 +18,7 @@ import {
 	users,
 	workingHours,
 } from "../db/schema.js";
+import { hasAccess } from "../domain/access.js";
 import { proLabel } from "../domain/pro-label.js";
 
 type Biz = typeof businesses.$inferSelect;
@@ -44,13 +45,8 @@ export const OWNER_ID = "owner";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export function canWrite(status: string | null, _trialEndsAt: Date | null) {
-	// D5 (fix R1 PR#66): fail-closed igual ao paywall — SPEC v1.0.0 §3.1:
-	// pilot = agenda normal/acesso total; trial extinto (0029 converteu a
-	// base p/ pilot), status legado/ desconhecido não recebe agendamento.
-	// trialEndsAt permanece no contrato para o modo cortesia do painel school.
-	return status === "active" || status === "pilot";
-}
+/** D5: fail-closed igual ao paywall (degustação vencida não recebe booking). */
+export const canWrite = hasAccess;
 
 export function isAggregator(page: PublicPage) {
 	return page.biz.accountKind === "aggregator";
