@@ -28,6 +28,7 @@ import {
 	serviceKitItems,
 	services,
 	subscriptions,
+	supportTickets,
 	transactions,
 	users,
 	workingHours,
@@ -223,6 +224,10 @@ export function authSyncRoutes(databaseUrl: string) {
 			await tx.delete(services).where(eq(services.businessId, me.businessId));
 			await tx.delete(workingHours).where(eq(workingHours.userId, me.id));
 			await tx.delete(deviceTokens).where(eq(deviceTokens.userId, me.id));
+			// 0036: chamados (created_by → users); as mensagens caem em cascata
+			await tx
+				.delete(supportTickets)
+				.where(eq(supportTickets.businessId, me.businessId));
 			await tx.delete(users).where(eq(users.id, me.id));
 			await tx.delete(businesses).where(eq(businesses.id, me.businessId));
 		});
