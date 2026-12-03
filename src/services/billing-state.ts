@@ -55,6 +55,21 @@ function paidUntilFor(biz: Biz, plan: Plan, dueDate: string): Date {
 	return endOfBrDay(addMonths(brDate(base), 12));
 }
 
+async function wasRefunded(tx: Tx, businessId: string, ref: string) {
+	const rows = await tx
+		.select({ id: billingPayments.asaasPaymentId })
+		.from(billingPayments)
+		.where(
+			and(
+				eq(billingPayments.businessId, businessId),
+				eq(billingPayments.ref, ref),
+				eq(billingPayments.status, "refunded"),
+			),
+		)
+		.limit(1);
+	return rows.length > 0;
+}
+
 async function onPaid(
 	tx: Tx,
 	biz: Biz,
@@ -127,6 +142,11 @@ export function applyPayment(
 
 		let status = biz.subscriptionStatus;
 		if (outcome === "paid") {
+			// parcela confirmada depois que a compra foi devolvida/contestada: o
+			// aviso chega com outro id, mas é a mesma compra — não libera de novo
+			if (plan === "annual" && (await wasRefunded(tx, biz.id, ref))) {
+				return IGNORED;
+			}
 			await onPaid(tx, biz, plan, ref, payment.dueDate ?? brDate());
 			status = "active";
 		} else if (outcome === "overdue") {

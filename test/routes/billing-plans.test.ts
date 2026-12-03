@@ -458,6 +458,27 @@ describe("checkout", () => {
 		expect(calls).toHaveLength(0);
 	});
 
+	it.each([
+		["mensal", { asaas_subscription_id: "sub_p" }],
+		["anual", { annual_ref: "pay_p", annual_installments: 1 }],
+	])(
+		"preço mudou com cobrança %s aberta → não apaga a cobrança",
+		async (_l, f) => {
+			const a = await account(f);
+			const open = { status: "PENDING", invoiceUrl: "u", value: 19.9 };
+			asaas = (path) =>
+				path.startsWith("/payments?")
+					? { data: [open] }
+					: path === "/payments/pay_p"
+						? open
+						: { status: "ACTIVE" };
+			const res = await checkout(a.token, { expected_cents: 1990 });
+			expect(await res.json()).toMatchObject({ code: "price_changed" });
+			expect(calls.every((c) => c.method === "GET")).toBe(true);
+			expect(await bizRow(a.id)).toMatchObject(f);
+		},
+	);
+
 	it("sem conta: 404 no checkout, na consulta e no cancelamento", async () => {
 		const ghost = `${RUN}-ghost`;
 		expect((await checkout(ghost)).status).toBe(404);
@@ -855,6 +876,31 @@ describe("pagamentos (aviso do Asaas)", () => {
 		expect(days).toBeGreaterThan(369);
 		expect(days).toBeLessThan(372.1);
 	});
+
+	it.each([
+		["nenhuma outra parcela vista", 1],
+		["outras parcelas já pagas", 2],
+	])(
+		"anual devolvido (%s): parcela confirmada depois não libera",
+		async (_l, paid) => {
+			const a = await account();
+			const parcel = (i: number) => ({
+				id: `${a.token}-${i}`,
+				customer: a.customer,
+				installment: `${a.token}-ins`,
+			});
+			for (let i = 1; i <= paid; i++) await pay("PAYMENT_CONFIRMED", parcel(i));
+			await pay("PAYMENT_CHARGEBACK_REQUESTED", parcel(1));
+			expect(await pay("PAYMENT_CONFIRMED", parcel(9))).toMatchObject({
+				ignored: true,
+			});
+			expect(await bizRow(a.id)).toMatchObject({
+				subscription_status: "canceled",
+				paid_until: null,
+			});
+		},
+		60_000,
+	);
 
 	it("devolução da última bloqueia; da antiga, não", async () => {
 		const a = await account({ asaas_subscription_id: "sub_1" });
