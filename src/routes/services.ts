@@ -381,10 +381,7 @@ export function meRoutes(databaseUrl: string) {
 			slug: biz.slug,
 			business_type: biz.businessType,
 			timezone: biz.timezone,
-			subscription_status: effectiveStatus(
-				biz.subscriptionStatus,
-				biz.trialEndsAt,
-			),
+			subscription_status: effectiveStatus(biz),
 			trial_ends_at: biz.trialEndsAt,
 			logo_url: biz.logoData ? `/v1/businesses/${biz.slug}/logo` : null,
 			theme_color: biz.themeColor,

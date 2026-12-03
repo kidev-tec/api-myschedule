@@ -108,9 +108,7 @@ async function visibleLinks(db: Db, page: PublicPage, linkId?: string) {
 		)
 		.orderBy(asc(professionalLinks.position), asc(users.name));
 	// D5: profissional com teste/assinatura vencidos não recebe agendamento
-	return rows.filter((r) =>
-		canWrite(r.proBiz.subscriptionStatus, r.proBiz.trialEndsAt),
-	);
+	return rows.filter((r) => canWrite(r.proBiz));
 }
 
 /** Seletor do link do agregador (vazio para independente). */

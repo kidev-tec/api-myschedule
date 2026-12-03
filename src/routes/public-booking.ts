@@ -230,7 +230,7 @@ export function publicBookingRoutes(databaseUrl: string) {
 				402,
 			);
 		// D5: no link do agregador, o agregador também precisa estar em dia
-		if (!canWrite(page.biz.subscriptionStatus, page.biz.trialEndsAt)) {
+		if (!canWrite(page.biz)) {
 			return unavailable();
 		}
 
@@ -249,7 +249,7 @@ export function publicBookingRoutes(databaseUrl: string) {
 		}
 		/* v8 ignore next 3 -- independente/dono: já checado acima (mesmo business);
 		   profissional vencido nem aparece no seletor (visibleLinks filtra) */
-		if (!canWrite(loaded.biz.subscriptionStatus, loaded.biz.trialEndsAt)) {
+		if (!canWrite(loaded.biz)) {
 			return unavailable();
 		}
 		// Público deriva estritamente do serviço: não aceita override de duração.
