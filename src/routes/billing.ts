@@ -90,7 +90,13 @@ async function annualSettled(db: Db, biz: Biz): Promise<boolean> {
 	return (row as { n: number }).n > 0;
 }
 
-type Wanted = { plan: Plan; installments: number; chargeCents: number };
+type Wanted = {
+	plan: Plan;
+	installments: number;
+	chargeCents: number;
+	/** O valor que a pessoa viu na tela não é mais o atual. */
+	priceChanged: boolean;
+};
 
 /**
  * Voltou sem ter pago: reabre a cobrança igual à pedida. Se mudou de plano,
@@ -101,7 +107,7 @@ async function resolvePending(
 	config: AsaasConfig,
 	biz: Biz,
 	want: Wanted,
-): Promise<{ invoiceUrl: string } | "processing" | null> {
+): Promise<{ invoiceUrl: string } | "processing" | "price_changed" | null> {
 	if (biz.asaasSubscriptionId) {
 		const state = await getSubscriptionState(config, biz.asaasSubscriptionId);
 		if (state.kind === "processing") return "processing";
@@ -114,6 +120,8 @@ async function resolvePending(
 			if (want.plan === "monthly" && sameCharge) {
 				return { invoiceUrl: state.invoiceUrl };
 			}
+			// só apaga a cobrança antiga depois de a pessoa aceitar o preço novo
+			if (want.priceChanged) return "price_changed";
 			await cancelSubscription(config, biz.asaasSubscriptionId);
 		}
 	}
@@ -132,10 +140,11 @@ async function resolvePending(
 			) {
 				return { invoiceUrl: state.invoiceUrl };
 			}
+			if (want.priceChanged) return "price_changed";
 			await deleteAnnualPayment(config, biz.annualRef, biz.annualInstallments);
 		}
 	}
-	return null;
+	return want.priceChanged ? "price_changed" : null;
 }
 
 /**
@@ -314,15 +323,12 @@ export function billingRoutes(databaseUrl: string) {
 				plan,
 				installments,
 				chargeCents: option?.installment_cents ?? price_cents,
+				priceChanged:
+					body?.expected_cents !== undefined &&
+					body.expected_cents !== totalCents,
 			});
 			if (pending === "processing") return c.json(PROCESSING, 409);
-			if (pending) return c.json(pending, 200);
-
-			// o preço mudou no painel com a tela aberta: mostra o novo antes
-			if (
-				body?.expected_cents !== undefined &&
-				body.expected_cents !== totalCents
-			) {
+			if (pending === "price_changed") {
 				return c.json(
 					{
 						error: "O preço foi atualizado. Confira o novo valor.",
@@ -331,6 +337,7 @@ export function billingRoutes(databaseUrl: string) {
 					409,
 				);
 			}
+			if (pending) return c.json(pending, 200);
 
 			// Sempre atualiza o CPF: o Asaas rejeita cobrança sem cpfCnpj e a
 			// pessoa pode ter errado na primeira tentativa.
