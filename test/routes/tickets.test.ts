@@ -1027,3 +1027,94 @@ describe("exclusão de conta com chamado aberto", () => {
 		).toHaveLength(1);
 	});
 });
+
+describe("ações no mesmo instante", () => {
+	const reply = (token: string, id: string, admin = false) =>
+		app.request(`/v1/${admin ? "admin/" : ""}tickets/${id}/messages`, {
+			method: "POST",
+			headers: { "content-type": "application/json", ...authedAs(token) },
+			body: JSON.stringify({ body: "Ainda preciso de ajuda." }),
+		});
+
+	async function open(status: string) {
+		const fix = fx();
+		const res = await app.request("/v1/tickets", {
+			method: "POST",
+			headers: authedAs(fix.ownerToken),
+			body: JSON.stringify({ subject: "Dúvida", body: "Preciso de ajuda." }),
+		});
+		const { id } = (await res.json()) as { id: string };
+		await sqlx`UPDATE support_tickets SET status = ${status} WHERE id = ${id}`;
+		return id;
+	}
+
+	/** Outra ação fecha o chamado e só confirma depois que `act` já começou. */
+	async function whileClosing(id: string, act: () => Promise<Response>) {
+		let pending: Promise<Response> | undefined;
+		await sqlx.begin(async (tx) => {
+			await tx`UPDATE support_tickets SET status = 'closed' WHERE id = ${id}`;
+			pending = act();
+			await new Promise((r) => setTimeout(r, 300));
+		});
+		return (await pending) as Response;
+	}
+	const statusOf = async (id: string) =>
+		(await sqlx`SELECT status FROM support_tickets WHERE id = ${id}`)[0]
+			?.status;
+
+	it("resposta do assinante não reabre chamado que está sendo fechado", async () => {
+		const id = await open("resolved");
+		const res = await whileClosing(id, async () => reply(fx().ownerToken, id));
+		expect(res.status).toBe(400);
+		expect(await statusOf(id)).toBe("closed");
+	});
+
+	it("resposta do suporte não reabre chamado que está sendo fechado", async () => {
+		const id = await open("open");
+		const res = await whileClosing(id, async () =>
+			reply(fx().adminToken, id, true),
+		);
+		expect(res.status).toBe(400);
+		expect(await statusOf(id)).toBe("closed");
+	});
+
+	it("mudança de status usa a situação atual, não a antiga", async () => {
+		const id = await open("open");
+		const res = await whileClosing(id, async () =>
+			app.request(`/v1/admin/tickets/${id}`, {
+				method: "PATCH",
+				headers: {
+					"content-type": "application/json",
+					...authedAs(fx().adminToken),
+				},
+				body: JSON.stringify({ status: "in_progress" }),
+			}),
+		);
+		expect(res.status).toBe(400);
+		expect(await statusOf(id)).toBe("closed");
+	});
+
+	it("chamado aberto durante a abertura do 5º é recusado", async () => {
+		const fix = fx();
+		for (let i = 0; i < 4; i++) await open("open");
+		let pending: Promise<Response> | undefined;
+		await sqlx.begin(async (tx) => {
+			// o 5º chamado em andamento: segura a vez do negócio
+			await tx`SELECT id FROM businesses WHERE id = ${fix.tenantId} FOR NO KEY UPDATE`;
+			await tx`INSERT INTO support_tickets (protocol_number, business_id, subject, created_by_user_id)
+				VALUES (${`c-${Date.now()}`}, ${fix.tenantId}, 'Quinto', ${fix.ownerUserId})`;
+			pending = Promise.resolve(
+				app.request("/v1/tickets", {
+					method: "POST",
+					headers: authedAs(fix.ownerToken),
+					body: JSON.stringify({
+						subject: "Dúvida",
+						body: "Preciso de ajuda.",
+					}),
+				}),
+			);
+			await new Promise((r) => setTimeout(r, 300));
+		});
+		expect((await pending)?.status).toBe(429);
+	});
+});

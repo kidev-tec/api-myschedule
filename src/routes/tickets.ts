@@ -15,7 +15,12 @@
 import { and, count, desc, eq, gte, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { type Db, getDb } from "../db/connection.js";
-import { supportTicketMessages, supportTickets, users } from "../db/schema.js";
+import {
+	businesses,
+	supportTicketMessages,
+	supportTickets,
+	users,
+} from "../db/schema.js";
 import { clientIp } from "../middleware/admin-guard.js";
 import type { AppEnv } from "../types.js";
 import { appendAdminAudit } from "./admin.js";
@@ -122,28 +127,27 @@ export function ticketRoutes(databaseUrl: string): Hono<AppEnv> {
 			);
 		}
 
-		// rate limit: tickets criados hoje pelo business
-		const startOfDay = new Date();
-		startOfDay.setUTCHours(0, 0, 0, 0);
-		const todayCount = (
-			await db
-				.select({ n: count() })
-				.from(supportTickets)
-				.where(
-					and(
-						eq(supportTickets.businessId, me.businessId),
-						gte(supportTickets.createdAt, startOfDay),
-					),
-				)
-		)[0]!.n;
-		if (todayCount >= RATE_LIMIT_PER_DAY) {
-			return c.json(
-				{ error: "Limite de chamados por dia atingido. Tente amanhã." },
-				429,
-			);
-		}
-
 		const ticket = await db.transaction(async (tx) => {
+			// Um por vez por negócio: pedidos simultâneos não furam o limite.
+			await tx
+				.select({ id: businesses.id })
+				.from(businesses)
+				.where(eq(businesses.id, me.businessId))
+				.for("no key update");
+			const startOfDay = new Date();
+			startOfDay.setUTCHours(0, 0, 0, 0);
+			const todayCount = (
+				await tx
+					.select({ n: count() })
+					.from(supportTickets)
+					.where(
+						and(
+							eq(supportTickets.businessId, me.businessId),
+							gte(supportTickets.createdAt, startOfDay),
+						),
+					)
+			)[0]!.n;
+			if (todayCount >= RATE_LIMIT_PER_DAY) return null;
 			const row = await insertTicketWithProtocol(tx, {
 				businessId: me.businessId,
 				subject,
@@ -165,6 +169,12 @@ export function ticketRoutes(databaseUrl: string): Hono<AppEnv> {
 			});
 			return row;
 		});
+		if (!ticket) {
+			return c.json(
+				{ error: "Limite de chamados por dia atingido. Tente amanhã." },
+				429,
+			);
+		}
 
 		const thread = await db
 			.select()
@@ -245,18 +255,6 @@ export function ticketRoutes(databaseUrl: string): Hono<AppEnv> {
 		/* v8 ignore next -- inatingível: middleware de tenant/auth responde 404 antes */
 		if (!me) return c.json({ error: "Usuário não encontrado" }, 404);
 		const id = c.req.param("id");
-		const rows = await db
-			.select()
-			.from(supportTickets)
-			.where(
-				and(
-					eq(supportTickets.id, id),
-					eq(supportTickets.businessId, me.businessId),
-				),
-			)
-			.limit(1);
-		const ticket = rows[0];
-		if (!ticket) return c.json({ error: "Chamado não encontrado." }, 404);
 		const body = await bodyOf(c);
 		const text = typeof body?.body === "string" ? body.body.trim() : "";
 		if (text.length < BODY_MIN || text.length > BODY_MAX) {
@@ -265,13 +263,32 @@ export function ticketRoutes(databaseUrl: string): Hono<AppEnv> {
 				400,
 			);
 		}
-		// SPEC: closed não aceita resposta de assinante (400 com mensagem clara);
-		// resolved reabre via resposta (REOPENABLE_STATUSES).
-		if (ticket.status === "closed") {
-			return c.json({ error: "Chamado encerrado. Abra um novo chamado." }, 400);
-		}
-		const reopen = REOPENABLE_STATUSES.has(ticket.status);
-		await db.transaction(async (tx) => {
+		const result = await db.transaction(async (tx) => {
+			// Trava o chamado: a situação não muda entre conferir e gravar.
+			const ticket = (
+				await tx
+					.select()
+					.from(supportTickets)
+					.where(
+						and(
+							eq(supportTickets.id, id),
+							eq(supportTickets.businessId, me.businessId),
+						),
+					)
+					.for("no key update")
+			)[0];
+			if (!ticket) {
+				return { error: "Chamado não encontrado.", code: 404 as const };
+			}
+			// SPEC: closed não aceita resposta de assinante (400 com mensagem clara);
+			// resolved reabre via resposta (REOPENABLE_STATUSES).
+			if (ticket.status === "closed") {
+				return {
+					error: "Chamado encerrado. Abra um novo chamado.",
+					code: 400 as const,
+				};
+			}
+			const reopen = REOPENABLE_STATUSES.has(ticket.status);
 			await tx.insert(supportTicketMessages).values({
 				ticketId: ticket.id,
 				authorRole: "subscriber",
@@ -302,8 +319,10 @@ export function ticketRoutes(databaseUrl: string): Hono<AppEnv> {
 					.set({ updatedAt: new Date() })
 					.where(eq(supportTickets.id, ticket.id));
 			}
+			return { status: reopen ? "open" : ticket.status };
 		});
-		return c.json({ ok: true, status: reopen ? "open" : ticket.status }, 201);
+		if ("code" in result) return c.json({ error: result.error }, result.code);
+		return c.json({ ok: true, status: result.status }, 201);
 	});
 
 	return routes;

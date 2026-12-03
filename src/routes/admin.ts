@@ -779,24 +779,25 @@ export function adminRoutes(databaseUrl: string) {
 		if (!TICKET_STATUSES.includes(status as never)) {
 			return c.json({ error: "status inválido." }, 400);
 		}
-		const rows = await db
-			.select()
-			.from(supportTickets)
-			.where(eq(supportTickets.id, id))
-			.limit(1);
-		const ticket = rows[0];
-		if (!ticket) return c.json({ error: "Chamado não encontrado." }, 404);
-		if (!VALID_TRANSITIONS.has(`${ticket.status}→${status}`)) {
-			return c.json(
-				{
-					error: `Transição inválida: ${ticket.status} → ${status}. Cadeia: open → in_progress → resolved → closed (reabrir resolved ou closed → open).`,
-				},
-				400,
-			);
-		}
-
 		const admin = c.get("platformAdmin");
-		await db.transaction(async (tx) => {
+		const failure = await db.transaction(async (tx) => {
+			// Trava o chamado: a situação não muda entre conferir e gravar.
+			const ticket = (
+				await tx
+					.select()
+					.from(supportTickets)
+					.where(eq(supportTickets.id, id))
+					.for("no key update")
+			)[0];
+			if (!ticket) {
+				return { error: "Chamado não encontrado.", code: 404 as const };
+			}
+			if (!VALID_TRANSITIONS.has(`${ticket.status}→${status}`)) {
+				return {
+					error: `Transição inválida: ${ticket.status} → ${status}. Cadeia: open → in_progress → resolved → closed (reabrir resolved ou closed → open).`,
+					code: 400 as const,
+				};
+			}
 			await tx
 				.update(supportTickets)
 				.set({ status, updatedAt: new Date() })
@@ -809,7 +810,9 @@ export function adminRoutes(databaseUrl: string) {
 				metadata: { from: ticket.status, to: status },
 				ip: clientIp(c),
 			});
+			return null;
 		});
+		if (failure) return c.json({ error: failure.error }, failure.code);
 		return c.json({ id, status });
 	});
 
@@ -817,19 +820,6 @@ export function adminRoutes(databaseUrl: string) {
 	routes.post("/tickets/:id/messages", async (c) => {
 		const id = c.req.param("id");
 		if (!UUID_RE.test(id)) return c.json({ error: "ID inválido." }, 400);
-		const rows = await db
-			.select()
-			.from(supportTickets)
-			.where(eq(supportTickets.id, id))
-			.limit(1);
-		const ticket = rows[0];
-		if (!ticket) return c.json({ error: "Chamado não encontrado." }, 404);
-		if (ticket.status === "resolved" || ticket.status === "closed") {
-			return c.json(
-				{ error: "Chamado encerrado. Reabra antes de responder." },
-				400,
-			);
-		}
 		const body = (await c.req.json().catch(() => null)) as { body?: unknown };
 		const text = typeof body?.body === "string" ? body.body.trim() : "";
 		if (text.length < BODY_MIN || text.length > BODY_MAX) {
@@ -840,8 +830,24 @@ export function adminRoutes(databaseUrl: string) {
 		}
 
 		const admin = c.get("platformAdmin");
-		const reopen = ticket.status === "open";
-		await db.transaction(async (tx) => {
+		const result = await db.transaction(async (tx) => {
+			const ticket = (
+				await tx
+					.select()
+					.from(supportTickets)
+					.where(eq(supportTickets.id, id))
+					.for("no key update")
+			)[0];
+			if (!ticket) {
+				return { error: "Chamado não encontrado.", code: 404 as const };
+			}
+			if (ticket.status === "resolved" || ticket.status === "closed") {
+				return {
+					error: "Chamado encerrado. Reabra antes de responder.",
+					code: 400 as const,
+				};
+			}
+			const reopen = ticket.status === "open";
 			await tx.insert(supportTicketMessages).values({
 				ticketId: id,
 				authorRole: "staff",
@@ -867,11 +873,10 @@ export function adminRoutes(databaseUrl: string) {
 					.set({ updatedAt: new Date() })
 					.where(eq(supportTickets.id, id));
 			}
+			return { status: reopen ? "in_progress" : ticket.status };
 		});
-		return c.json(
-			{ ok: true, status: reopen ? "in_progress" : ticket.status },
-			201,
-		);
+		if ("code" in result) return c.json({ error: result.error }, result.code);
+		return c.json({ ok: true, status: result.status }, 201);
 	});
 
 	return routes;
