@@ -6,9 +6,9 @@
  * profissional ver os dados que já existem — o bloqueio tem que incomodar
  * sem destruir o histórico.
  *
- * Estados de subscription_status (trial extinto):
+ * Estados de subscription_status (regra em domain/access.ts):
  * - 'active'   → pago, tudo liberado
- * - 'pilot'    → grupo piloto (base legacy no deploy), tudo liberado
+ * - 'pilot'    → degustação/cortesia até trial_ends_at; sem data não vence
  * - 'incomplete' / 'canceled' / 'past_due' / 'trial' legado / desconhecido
  *             → somente leitura (fail-closed)
  */
@@ -19,6 +19,7 @@ import type { Context, Next } from "hono";
 // biome_ignore: middleware Hono usa Response | void como assinatura padrão
 import { type Db, getDb } from "../db/connection.js";
 import { businesses, users } from "../db/schema.js";
+import { effectiveStatus, hasAccess } from "../domain/access.js";
 import type { AppEnv } from "../types.js";
 
 export type BusinessGate = {
@@ -59,8 +60,7 @@ export async function loadBusinessGate(
 }
 
 export function canWrite(gate: BusinessGate): boolean {
-	const status = gate.subscriptionStatus;
-	return status === "active" || status === "pilot";
+	return hasAccess(gate.subscriptionStatus, gate.trialEndsAt);
 }
 
 /** 402 quando a conta não pode escrever. Chame DEPOIS do auth middleware. */
@@ -78,7 +78,10 @@ export function requireWritableFactory(databaseUrl: string) {
 					error: "assinatura necessária",
 					// CP-3 (copy canônica da SPEC fim-gratuidade v1.0.0)
 					hint: "Assine para usar o AGENVA — R$ 29,90/mês, preço promocional de lançamento.",
-					subscription_status: gate.subscriptionStatus,
+					subscription_status: effectiveStatus(
+						gate.subscriptionStatus,
+						gate.trialEndsAt,
+					),
 				},
 				402,
 			);

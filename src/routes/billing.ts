@@ -4,6 +4,7 @@
  * POST /billing/checkout (authed, writable):
  * - 503 se o ambiente não tem ASAAS_API_KEY (fail-closed)
  * - 409 se o business já tem assinatura ativa
+ * - 200 com a cobrança em aberto se já criou a assinatura e não pagou
  * - cria/recupera customer + cria subscription MONTHLY no Asaas,
  *   persiste os ids e devolve { invoiceUrl } pro app abrir no browser.
  *
@@ -18,6 +19,7 @@ import { businesses, users } from "../db/schema.js";
 import {
 	createCustomer,
 	createSubscription,
+	getSubscriptionState,
 	loadAsaasConfig,
 	updateCustomerCpf,
 } from "../services/asaas.js";
@@ -69,11 +71,31 @@ export function billingRoutes(databaseUrl: string) {
 		/* v8 ignore next -- inatingível: FK NOT NULL user→business */
 		if (!biz) return c.json({ error: "negócio não encontrado" }, 404);
 
-		if (biz.asaasSubscriptionId) {
+		if (biz.asaasSubscriptionId && biz.subscriptionStatus === "active") {
 			return c.json({ error: "Você já tem uma assinatura ativa" }, 409);
 		}
 
 		try {
+			// Voltou sem ter pago: reabre a mesma cobrança em vez de travar.
+			if (biz.asaasSubscriptionId) {
+				const state = await getSubscriptionState(
+					config,
+					biz.asaasSubscriptionId,
+				);
+				if (state.kind === "payable") {
+					return c.json({ invoiceUrl: state.invoiceUrl }, 200);
+				}
+				if (state.kind === "processing") {
+					return c.json(
+						{
+							error:
+								"Sua cobrança está sendo processada. Aguarde um minuto e tente de novo.",
+						},
+						409,
+					);
+				}
+			}
+
 			// Sempre atualiza o CPF: o Asaas rejeita subscription sem cpfCnpj
 			// e o prestador pode ter errado no primeiro attempt.
 			const customer = await (async () => {
@@ -89,8 +111,11 @@ export function billingRoutes(databaseUrl: string) {
 				});
 			})();
 
-			// próximo vencimento = amanhã (Asaas exige data futura, formato YYYY-MM-DD)
-			const nextDue = new Date(Date.now() + 24 * 60 * 60 * 1000)
+			// 1º vencimento = amanhã (Asaas exige data futura, YYYY-MM-DD) ou o fim
+			// da degustação: quem assina antes não perde os dias que faltam.
+			const nextDue = new Date(
+				Math.max(Date.now() + 86_400_000, biz.trialEndsAt?.getTime() ?? 0),
+			)
 				.toISOString()
 				.slice(0, 10);
 			const subscription = await createSubscription(config, {
@@ -120,7 +145,7 @@ export function billingRoutes(databaseUrl: string) {
 					// (o delay do attempt 0 é pulado — primeira consulta imediata)
 					await new Promise((r) => setTimeout(r, attempt * 1500));
 					const paysResp = await fetch(
-						`${config.baseUrl}/v3/payments?customer=${customer.id}&limit=1`,
+						`${config.baseUrl}/v3/payments?subscription=${subscription.id}&limit=1`,
 						{ headers: { access_token: config.apiKey } },
 					);
 					if (paysResp.ok) {

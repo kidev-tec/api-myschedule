@@ -3,8 +3,8 @@
  *
  * Chamado pelo app no 1º login (e a cada login para refresh do perfil).
  * Fluxo: middleware já validou o ID token → aqui fazemos upsert por
- * firebase_uid. Se o usuário é novo, cria também o business com status
- * 'incomplete' (fim da gratuidade — SPEC v1.0.0)
+ * firebase_uid. Se o usuário é novo, cria também o business com
+ * 7 dias de degustação (domain/access.ts)
  * — o MVP trata 1 profissional = 1 business (multi-profissional no mesmo
  * business entra em F2 via convite).
  *
@@ -33,6 +33,7 @@ import {
 	users,
 	workingHours,
 } from "../db/schema.js";
+import { newAccountTrial } from "../domain/access.js";
 import type { AppEnv } from "../types.js";
 
 export function slugify(name: string): string {
@@ -134,9 +135,8 @@ export function authSyncRoutes(databaseUrl: string) {
 						name: bizName,
 						slug,
 						...(syncSegment ? { businessType: syncSegment } : {}),
-						// fim da gratuidade (SPEC v1.0.0): novo usuário nasce
-						// 'incomplete' — sem trial, sem trialEndsAt (NULL)
-						subscriptionStatus: "incomplete",
+						// conta nova: 7 dias de degustação, depois só assinando
+						...newAccountTrial(),
 					})
 					.returning()
 			).at(0);

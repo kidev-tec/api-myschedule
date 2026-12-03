@@ -1,8 +1,8 @@
 /**
  * Helper de teste — fim da gratuidade (SPEC v1.0.0).
  *
- * Com o trial extinto, todo usuário criado pelo /v1/auth/sync nasce
- * 'incomplete' (bloqueado para escrita). Os testes de domínio (agendamentos,
+ * Todo usuário criado pelo /v1/auth/sync nasce em degustação ('pilot' com
+ * prazo). Os testes de domínio (agendamentos,
  * clientes, serviços…) testam regra de negócio, não o paywall — o paywall
  * tem suíte própria (paywall.test.ts, onboarding-clients, billing).
  *
@@ -44,8 +44,8 @@ export function createAppActive(opts: any) {
 				};
 				const uid = body.user?.firebaseUid;
 				if (uid) {
-					await sql`UPDATE businesses SET subscription_status = 'active'
-						WHERE subscription_status = 'incomplete'
+					await sql`UPDATE businesses SET subscription_status = 'active', trial_ends_at = NULL
+						WHERE subscription_status = 'pilot'
 						AND id IN (SELECT business_id FROM users WHERE firebase_uid = ${uid})`;
 				}
 			} catch {

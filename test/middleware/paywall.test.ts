@@ -2,7 +2,7 @@
  * Testes unitários do paywall (RF-14, fim da gratuidade — SPEC v1.0.0).
  *
  * canWrite é puro — tabela de decisão completa (AC-A2):
- * - active/pilot → true
+ * - active e pilot dentro do prazo → true
  * - incomplete (novo usuário) → false
  * - trial legado/canceled/past_due/qualquer outro → false (fail-closed)
  *
@@ -22,9 +22,10 @@ describe("paywall: canWrite (tabela de decisão)", () => {
 		expect(canWrite(gate("active", null))).toBe(true);
 	});
 
-	it("pilot (grupo piloto) → true, com ou sem trial_ends_at", () => {
+	it("pilot → sem data não vence; com data vale até ela", () => {
 		expect(canWrite(gate("pilot", null))).toBe(true);
-		expect(canWrite(gate("pilot", new Date("2020-01-01")))).toBe(true);
+		expect(canWrite(gate("pilot", new Date(Date.now() + 60_000)))).toBe(true);
+		expect(canWrite(gate("pilot", new Date("2020-01-01")))).toBe(false);
 	});
 
 	it("incomplete (novo usuário pós-fim-da-gratuidade) → false", () => {
