@@ -77,7 +77,7 @@ function parsePagination(c: {
 	req: { query: (k: string) => string | undefined };
 }): { page: number; pageSize: number } | null {
 	const pageRaw = c.req.query("page") ?? "1";
-	const sizeRaw = c.req.query("page_size") ?? "25";
+	const sizeRaw = c.req.query("page_size") ?? "20";
 	const page = Number(pageRaw);
 	const pageSize = Number(sizeRaw);
 	if (!Number.isInteger(page) || page < 1) return null;
@@ -772,8 +772,22 @@ export function adminRoutes(databaseUrl: string) {
 			.from(supportTickets)
 			.where(eq(supportTickets.id, id))
 			.limit(1);
+		// F1: cadeia de transições do SPEC RF-03 — closed só reabre para open;
+		// nenhuma transição "no-op" (mesmo status).
+		const TICKET_TRANSITIONS: Record<string, string[]> = {
+			open: ["in_progress", "resolved", "closed"],
+			in_progress: ["open", "resolved", "closed"],
+			resolved: ["open", "closed"],
+			closed: ["open"],
+		};
 		const ticket = rows[0];
 		if (!ticket) return c.json({ error: "Chamado não encontrado." }, 404);
+		if (!TICKET_TRANSITIONS[ticket.status]!.includes(status)) {
+			return c.json(
+				{ error: `Transição inválida: ${ticket.status} → ${status}.` },
+				400,
+			);
+		}
 
 		const admin = c.get("platformAdmin");
 		await db.transaction(async (tx) => {

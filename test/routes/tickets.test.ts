@@ -863,3 +863,107 @@ describe("POST /v1/admin/tickets/:id/messages — staff responde", () => {
 		expect(long.status).toBe(400);
 	});
 });
+
+describe("fixes QA round 1 (F1, F2, F5, F7, F8)", () => {
+	async function createAndGet(fix: ReturnType<typeof fx>, subject: string) {
+		await app.request("/v1/tickets", {
+			method: "POST",
+			headers: authedAs(fix.ownerToken),
+			body: JSON.stringify({ subject, body: "mensagem válida de teste" }),
+		});
+		const list = await app.request("/v1/tickets", {
+			headers: authedAs(fix.ownerToken),
+		});
+		const json = (await list.json()) as { items: { id: string }[] };
+		return json.items[0]!.id;
+	}
+	const patch = (id: string, status: string, token: string) =>
+		app.request(`/v1/admin/tickets/${id}`, {
+			method: "PATCH",
+			headers: authedAs(token),
+			body: JSON.stringify({ status }),
+		});
+
+	it("F1: cadeia de transições — closed→in_progress e closed→resolved → 400; closed→open → 200", async () => {
+		const fix = fx();
+		const id = await createAndGet(fix, "F1 cadeia");
+		expect((await patch(id, "in_progress", fix.adminToken)).status).toBe(200);
+		expect((await patch(id, "resolved", fix.adminToken)).status).toBe(200);
+		expect((await patch(id, "closed", fix.adminToken)).status).toBe(200);
+		// fechado não pula para estados intermediários
+		expect((await patch(id, "in_progress", fix.adminToken)).status).toBe(400);
+		expect((await patch(id, "resolved", fix.adminToken)).status).toBe(400);
+		// fechado pode ser reaberto apenas para open
+		expect((await patch(id, "open", fix.adminToken)).status).toBe(200);
+	});
+
+	it("F1: mesma transição (open→open) → 400", async () => {
+		const fix = fx();
+		const id = await createAndGet(fix, "F1 no-op");
+		expect((await patch(id, "open", fix.adminToken)).status).toBe(400);
+	});
+
+	it("F2: reabertura via resposta do assinante gera audit ticket.status", async () => {
+		const fix = fx();
+		const id = await createAndGet(fix, "F2 audit reabre");
+		await patch(id, "resolved", fix.adminToken);
+		const res = await app.request(`/v1/tickets/${id}/messages`, {
+			method: "POST",
+			headers: authedAs(fix.ownerToken),
+			body: JSON.stringify({ body: "Reabro por ainda estar com problema." }),
+		});
+		expect(res.status).toBe(201);
+		const audits = await sqlx`
+			SELECT what FROM admin_audit_log WHERE target_id = ${id} ORDER BY occurred_at`;
+		const whats = audits.map((r) => r.what);
+		const reabertura = whats.filter(
+			(w, i) => w === "ticket.status" && i >= 1,
+		).length;
+		expect(reabertura).toBeGreaterThanOrEqual(2); // resolve + reabertura
+	});
+
+	it("F5: IP do cliente (x-forwarded-for) registrado no audit de criação", async () => {
+		const fix = fx();
+		const res = await app.request("/v1/tickets", {
+			method: "POST",
+			headers: {
+				...authedAs(fix.ownerToken),
+				"x-forwarded-for": "203.0.113.9, 10.0.0.1",
+			},
+			body: JSON.stringify({ subject: "F5 ip", body: "mensagem válida de teste" }),
+		});
+		expect(res.status).toBe(201);
+		const json = (await res.json()) as { id: string };
+		const audits = await sqlx`
+			SELECT ip FROM admin_audit_log WHERE target_id = ${json.id} AND what = 'ticket.create'`;
+		expect(audits[0]!.ip).toBe("203.0.113.9");
+	});
+
+	it("F7: page_size default do painel admin = 20 (SPEC)", async () => {
+		const fix = fx();
+		const res = await app.request("/v1/admin/tickets", {
+			headers: authedAs(fix.adminToken),
+		});
+		expect(res.status).toBe(200);
+		const json = (await res.json()) as { page_size: number };
+		expect(json.page_size).toBe(20);
+	});
+
+	it("F8: assinante responde em in_progress → status PERMANECE in_progress", async () => {
+		const fix = fx();
+		const id = await createAndGet(fix, "F8 in progress");
+		await patch(id, "in_progress", fix.adminToken);
+		const res = await app.request(`/v1/tickets/${id}/messages`, {
+			method: "POST",
+			headers: authedAs(fix.ownerToken),
+			body: JSON.stringify({ body: "Segue o print do erro em anexo." }),
+		});
+		expect(res.status).toBe(201);
+		const detail = (await app.request(`/v1/tickets/${id}`, {
+			headers: authedAs(fix.ownerToken),
+		})) as Response;
+		expect(((await detail.json()) as { status: string }).status).toBe(
+			"in_progress",
+		);
+	});
+});

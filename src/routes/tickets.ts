@@ -12,11 +12,12 @@
  * audit_log em criação (ticket.create).
  */
 
-import { and, count, desc, eq, gte, lt, sql } from "drizzle-orm";
+import { and, count, desc, eq, gte, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { type Db, getDb } from "../db/connection.js";
 import { supportTicketMessages, supportTickets, users } from "../db/schema.js";
 import type { AppEnv } from "../types.js";
+import { clientIp } from "../middleware/admin-guard.js";
 import { appendAdminAudit } from "./admin.js";
 
 const SUBJECT_MIN = 3;
@@ -24,9 +25,9 @@ const SUBJECT_MAX = 140;
 const BODY_MIN = 5;
 const BODY_MAX = 2000;
 const RATE_LIMIT_PER_DAY = 5;
-// SPEC v1.1.0: resolved reabre via resposta; closed NÃO (400); in_progress
-// volta a open para sinalizar que staff precisa reagir.
-const REOPENABLE_STATUSES = new Set(["resolved", "in_progress"]);
+// SPEC v1.1.0: resolved reabre via resposta do assinante (audit F2); closed NÃO
+// (400); in_progress PERMANECE (F8: staff segue no comando até resolver).
+const REOPENABLE_STATUSES = new Set(["resolved"]);
 
 function bodyOf(c: { req: { json: () => Promise<unknown> } }): Promise<{
 	subject?: unknown;
@@ -121,16 +122,27 @@ export function ticketRoutes(databaseUrl: string): Hono<AppEnv> {
 		}
 
 		const ticket = await db.transaction(async (tx) => {
-			const protocol = await nextProtocolNumber(tx);
-			const [row] = await tx
-				.insert(supportTickets)
-				.values({
-					protocolNumber: protocol,
-					businessId: me.businessId,
-					subject,
-					createdByUserId: me.userId,
-				})
-				.returning();
+			// F4: retry 1x em conflito de protocolo (unique) — corrida de dois
+			// tickets no mesmo dia recalcula max+1.
+			let row: typeof supportTickets.$inferSelect | undefined;
+			for (let attempt = 0; attempt < 2; attempt++) {
+				const protocol = await nextProtocolNumber(tx);
+				try {
+					[row] = await tx
+						.insert(supportTickets)
+						.values({
+							protocolNumber: protocol,
+							businessId: me.businessId,
+							subject,
+							createdByUserId: me.userId,
+						})
+						.returning();
+					break;
+				} catch (err) {
+					const pg = err as { code?: string };
+					if (pg.code !== "23505" || attempt === 1) throw err;
+				}
+			}
 			/* v8 ignore next 2 -- insert em tx; retorno sempre existe */
 			if (!row) throw new Error("falha ao criar chamado");
 			await tx.insert(supportTicketMessages).values({
@@ -145,7 +157,7 @@ export function ticketRoutes(databaseUrl: string): Hono<AppEnv> {
 				targetType: "support_ticket",
 				targetId: row.id,
 				metadata: { subject },
-				ip: "local",
+				ip: clientIp(c), // F5: IP real (x-forwarded-for) em vez de "local"
 			});
 			return row;
 		});
@@ -267,6 +279,15 @@ export function ticketRoutes(databaseUrl: string): Hono<AppEnv> {
 					.update(supportTickets)
 					.set({ status: "open", updatedAt: new Date() })
 					.where(eq(supportTickets.id, ticket.id));
+				// F2: reabertura via resposta também audita (regra 4 do SPEC)
+				await appendAdminAudit(tx, {
+					whoUserId: me.userId,
+					what: "ticket.status",
+					targetType: "support_ticket",
+					targetId: ticket.id,
+					metadata: { from: ticket.status, to: "open", via: "subscriber_reply" },
+					ip: clientIp(c),
+				});
 			} else {
 				await tx
 					.update(supportTickets)
@@ -301,4 +322,4 @@ function serialize(t: {
 	};
 }
 
-export { BODY_MAX, BODY_MIN, lt, SUBJECT_MAX, SUBJECT_MIN };
+export { BODY_MAX, BODY_MIN, SUBJECT_MAX, SUBJECT_MIN };
