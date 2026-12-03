@@ -5,8 +5,8 @@
  *                          rate limit 5/dia por business → 429)
  * - GET    /tickets        lista do próprio business
  * - GET    /tickets/:id    thread completa (404 cross-business)
- * - POST   /tickets/:id/messages  assinante responde (resolved/closed →
- *                          reabre para open; in_progress → volta open)
+ * - POST   /tickets/:id/messages  assinante responde (resolved → open;
+ *                          closed rejeita; in_progress permanece)
  *
  * Regras: ticket nasce com a 1ª mensagem seed na mesma transação;
  * audit_log em criação (ticket.create).
@@ -16,8 +16,8 @@ import { and, count, desc, eq, gte, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { type Db, getDb } from "../db/connection.js";
 import { supportTicketMessages, supportTickets, users } from "../db/schema.js";
-import type { AppEnv } from "../types.js";
 import { clientIp } from "../middleware/admin-guard.js";
+import type { AppEnv } from "../types.js";
 import { appendAdminAudit } from "./admin.js";
 
 const SUBJECT_MIN = 3;
@@ -74,6 +74,28 @@ async function nextProtocolNumber(
 	return `${ymd}-${String(seq).padStart(5, "0")}`;
 }
 
+type TicketTransaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
+
+/** Retry de protocolo sem abortar a transação em conflito de unicidade. */
+export async function insertTicketWithProtocol(
+	tx: TicketTransaction,
+	values: Pick<
+		typeof supportTickets.$inferInsert,
+		"businessId" | "subject" | "createdByUserId"
+	>,
+) {
+	for (let attempt = 0; attempt < 2; attempt++) {
+		const protocolNumber = await nextProtocolNumber(tx);
+		const [row] = await tx
+			.insert(supportTickets)
+			.values({ ...values, protocolNumber })
+			.onConflictDoNothing({ target: supportTickets.protocolNumber })
+			.returning();
+		if (row) return row;
+	}
+	throw new Error("falha ao criar chamado: conflito de protocolo");
+}
+
 export function ticketRoutes(databaseUrl: string): Hono<AppEnv> {
 	const db = getDb(databaseUrl);
 	const routes = new Hono<AppEnv>();
@@ -122,29 +144,11 @@ export function ticketRoutes(databaseUrl: string): Hono<AppEnv> {
 		}
 
 		const ticket = await db.transaction(async (tx) => {
-			// F4: retry 1x em conflito de protocolo (unique) — corrida de dois
-			// tickets no mesmo dia recalcula max+1.
-			let row: typeof supportTickets.$inferSelect | undefined;
-			for (let attempt = 0; attempt < 2; attempt++) {
-				const protocol = await nextProtocolNumber(tx);
-				try {
-					[row] = await tx
-						.insert(supportTickets)
-						.values({
-							protocolNumber: protocol,
-							businessId: me.businessId,
-							subject,
-							createdByUserId: me.userId,
-						})
-						.returning();
-					break;
-				} catch (err) {
-					const pg = err as { code?: string };
-					if (pg.code !== "23505" || attempt === 1) throw err;
-				}
-			}
-			/* v8 ignore next 2 -- insert em tx; retorno sempre existe */
-			if (!row) throw new Error("falha ao criar chamado");
+			const row = await insertTicketWithProtocol(tx, {
+				businessId: me.businessId,
+				subject,
+				createdByUserId: me.userId,
+			});
 			await tx.insert(supportTicketMessages).values({
 				ticketId: row.id,
 				authorRole: "subscriber",
@@ -285,7 +289,11 @@ export function ticketRoutes(databaseUrl: string): Hono<AppEnv> {
 					what: "ticket.status",
 					targetType: "support_ticket",
 					targetId: ticket.id,
-					metadata: { from: ticket.status, to: "open", via: "subscriber_reply" },
+					metadata: {
+						from: ticket.status,
+						to: "open",
+						via: "subscriber_reply",
+					},
 					ip: clientIp(c),
 				});
 			} else {

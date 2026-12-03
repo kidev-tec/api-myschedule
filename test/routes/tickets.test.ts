@@ -743,11 +743,14 @@ describe("POST /v1/admin/tickets/:id/messages — staff responde", () => {
 		});
 		const json = (await list.json()) as { items: { id: string }[] };
 		const id = json.items[0]!.id;
-		await app.request(`/v1/admin/tickets/${id}`, {
-			method: "PATCH",
-			headers: authedAs(fix.adminToken),
-			body: JSON.stringify({ status: "closed" }),
-		});
+		for (const status of ["in_progress", "resolved", "closed"]) {
+			const transition = await app.request(`/v1/admin/tickets/${id}`, {
+				method: "PATCH",
+				headers: authedAs(fix.adminToken),
+				body: JSON.stringify({ status }),
+			});
+			expect(transition.status).toBe(200);
+		}
 		const res = await app.request(`/v1/tickets/${id}/messages`, {
 			method: "POST",
 			headers: authedAs(fix.ownerToken),
@@ -821,11 +824,14 @@ describe("POST /v1/admin/tickets/:id/messages — staff responde", () => {
 		});
 		const json = (await list.json()) as { items: { id: string }[] };
 		const id = json.items[0]!.id;
-		await app.request(`/v1/admin/tickets/${id}`, {
-			method: "PATCH",
-			headers: authedAs(fix.adminToken),
-			body: JSON.stringify({ status: "closed" }),
-		});
+		for (const status of ["in_progress", "resolved", "closed"]) {
+			const transition = await app.request(`/v1/admin/tickets/${id}`, {
+				method: "PATCH",
+				headers: authedAs(fix.adminToken),
+				body: JSON.stringify({ status }),
+			});
+			expect(transition.status).toBe(200);
+		}
 		const res = await app.request(`/v1/admin/tickets/${id}/messages`, {
 			method: "POST",
 			headers: authedAs(fix.adminToken),
@@ -906,7 +912,8 @@ describe("fixes QA round 1 (F1, F2, F5, F7, F8)", () => {
 	it("F2: reabertura via resposta do assinante gera audit ticket.status", async () => {
 		const fix = fx();
 		const id = await createAndGet(fix, "F2 audit reabre");
-		await patch(id, "resolved", fix.adminToken);
+		expect((await patch(id, "in_progress", fix.adminToken)).status).toBe(200);
+		expect((await patch(id, "resolved", fix.adminToken)).status).toBe(200);
 		const res = await app.request(`/v1/tickets/${id}/messages`, {
 			method: "POST",
 			headers: authedAs(fix.ownerToken),
@@ -930,7 +937,10 @@ describe("fixes QA round 1 (F1, F2, F5, F7, F8)", () => {
 				...authedAs(fix.ownerToken),
 				"x-forwarded-for": "203.0.113.9, 10.0.0.1",
 			},
-			body: JSON.stringify({ subject: "F5 ip", body: "mensagem válida de teste" }),
+			body: JSON.stringify({
+				subject: "F5 ip",
+				body: "mensagem válida de teste",
+			}),
 		});
 		expect(res.status).toBe(201);
 		const json = (await res.json()) as { id: string };

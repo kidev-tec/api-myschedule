@@ -53,13 +53,14 @@ export const TICKET_STATUSES = [
 
 /**
  * QA F1: transições válidas de PATCH (SPEC RF-03) — cadeia linear com
- * reabertura apenas resolved→open; closed é terminal.
+ * reabertura resolved→open e closed→open pelo administrador.
  */
 const VALID_TRANSITIONS = new Set([
 	"open→in_progress",
 	"in_progress→resolved",
 	"resolved→closed",
 	"resolved→open",
+	"closed→open",
 ]);
 
 /** Insere linha de auditoria dentro da transação da mutação. Falha aborta. */
@@ -783,32 +784,12 @@ export function adminRoutes(databaseUrl: string) {
 			.from(supportTickets)
 			.where(eq(supportTickets.id, id))
 			.limit(1);
-		// F1: cadeia de transições do SPEC RF-03 — closed só reabre para open;
-		// nenhuma transição "no-op" (mesmo status).
-		const TICKET_TRANSITIONS: Record<string, string[]> = {
-			open: ["in_progress", "resolved", "closed"],
-			in_progress: ["open", "resolved", "closed"],
-			resolved: ["open", "closed"],
-			closed: ["open"],
-		};
 		const ticket = rows[0];
 		if (!ticket) return c.json({ error: "Chamado não encontrado." }, 404);
-		if (!TICKET_TRANSITIONS[ticket.status]!.includes(status)) {
-			return c.json(
-				{ error: `Transição inválida: ${ticket.status} → ${status}.` },
-				400,
-			);
-		}
-
-		// QA F1: cadeia do SPEC RF-03 — open→in_progress→resolved→closed,
-		// com reabertura só de resolved→open. closed é terminal.
-		if (
-			ticket.status === status ||
-			!VALID_TRANSITIONS.has(`${ticket.status}→${status}`)
-		) {
+		if (!VALID_TRANSITIONS.has(`${ticket.status}→${status}`)) {
 			return c.json(
 				{
-					error: `Transição inválida: ${ticket.status} → ${status}. Cadeia: open → in_progress → resolved → closed (reabrir apenas resolved → open).`,
+					error: `Transição inválida: ${ticket.status} → ${status}. Cadeia: open → in_progress → resolved → closed (reabrir resolved ou closed → open).`,
 				},
 				400,
 			);
