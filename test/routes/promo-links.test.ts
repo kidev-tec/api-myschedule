@@ -272,6 +272,15 @@ describe("painel: links de promoção", () => {
 		expect((await patch(l.id, { enabled: true })).status).toBe(400);
 	});
 
+	it("datas invertidas são recusadas mesmo com o link desligado", async () => {
+		const l = await make({ enabled: false });
+		const res = await patch(l.id, { ends_at: day(-5).toISOString() });
+		expect(res.status).toBe(400);
+		expect(await res.json()).toMatchObject({
+			error: "O fim precisa ser depois do início",
+		});
+	});
+
 	it("limite não fica menor que o já pago", async () => {
 		const l = await make({ max_paid: 5 });
 		for (const a of [await account(), await account()]) {
@@ -450,6 +459,19 @@ describe("pagar pelo link", () => {
 		});
 		asaas = okAsaas([{ status: "PENDING", invoiceUrl: "u", value: 19.9 }]);
 		expect((await checkout(a.token, { promo_code: l.code })).status).toBe(200);
+		expect(await bizRow(a.id)).toMatchObject({ promo_cycles: 6 });
+
+		// mudou os meses no painel antes de a pessoa pagar: vale o novo
+		await patch(l.id, { monthly_cycles: null });
+		expect((await checkout(a.token, { promo_code: l.code })).status).toBe(200);
+		expect(await bizRow(a.id)).toMatchObject({ promo_cycles: null });
+
+		// já pagou: as condições dela não mudam mais
+		await sql`INSERT INTO billing_payments (asaas_payment_id, business_id, plan, ref, status)
+			VALUES (${`c-${a.token}`}, ${a.id}, 'monthly', 'sub_x', 'paid')`;
+		await patch(l.id, { monthly_cycles: 2 });
+		expect((await checkout(a.token)).status).toBe(200);
+		expect(await bizRow(a.id)).toMatchObject({ promo_cycles: null });
 	});
 
 	it.each([

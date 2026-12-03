@@ -119,6 +119,8 @@ async function linkProblem(tx: Tx, l: LinkRow): Promise<string | null> {
 	if (l.endsAt !== null && l.endsAt <= l.startsAt) {
 		return "O fim precisa ser depois do início";
 	}
+	// desligar sempre pode, mesmo que o preço padrão tenha baixado depois
+	if (!l.enabled) return null;
 	const settings = await loadSettings(tx);
 	const regular =
 		l.plan === "annual" ? settings.annualCents : settings.monthlyCents;
@@ -219,8 +221,7 @@ export function adminPromoLinkRoutes(databaseUrl: string) {
 				return { error: "Link não encontrado", status: 404 as const };
 			}
 			const row = merge(before, body.data);
-			// desligar sempre pode, mesmo que o preço padrão tenha baixado depois
-			const problem = row.enabled ? await linkProblem(tx, row) : null;
+			const problem = await linkProblem(tx, row);
 			if (problem) return { error: problem, status: 400 as const };
 			if (
 				row.maxPaid !== null &&

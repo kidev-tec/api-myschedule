@@ -103,6 +103,8 @@ type Wanted = {
 	chargeCents: number;
 	/** O valor que a pessoa viu na tela não é mais o atual. */
 	priceChanged: boolean;
+	regularCents: number;
+	cycles: number | null;
 	/** Link de promoção usado; null = compra comum. */
 	promoLinkId: string | null;
 };
@@ -163,11 +165,23 @@ async function resolvePending(
 		if (state.kind === "payable") {
 			const samePrice =
 				state.valueCents === undefined || state.valueCents === want.chargeCents;
+			const subscriber = (await paidMonths(db, biz)) > 0;
 			const sameCharge =
 				(samePrice && sameOrigin) ||
 				// já é assinante: o preço contratado não muda (a não ser por link)
-				(want.promoLinkId === null && (await paidMonths(db, biz)) > 0);
+				(want.promoLinkId === null && subscriber);
 			if (want.plan === "monthly" && sameCharge) {
+				// ainda não pagou: valem as condições que a tela mostra agora
+				if (!subscriber) {
+					await db
+						.update(businesses)
+						.set({
+							planPriceCents: want.chargeCents,
+							planRegularCents: want.regularCents,
+							promoCycles: want.cycles,
+						})
+						.where(eq(businesses.id, biz.id));
+				}
 				return { invoiceUrl: state.invoiceUrl };
 			}
 			// só apaga a cobrança antiga depois de a pessoa aceitar o preço novo
@@ -411,6 +425,8 @@ export function billingRoutes(databaseUrl: string) {
 				plan,
 				installments,
 				promoLinkId: link?.id ?? null,
+				regularCents: offer.regularCents,
+				cycles: offer.cycles,
 				chargeCents: option?.installment_cents ?? offer.priceCents,
 				priceChanged:
 					body?.expected_cents !== undefined &&
