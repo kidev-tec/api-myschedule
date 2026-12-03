@@ -38,6 +38,14 @@ const linkBody = z
 			.max(36, "Use até 36 meses")
 			.nullable(),
 		allow_installments: z.boolean(),
+		max_installments: z
+			.number({ error: "Parcelas inválidas" })
+			.int("Parcelas inválidas")
+			.min(2, "As parcelas vão de 2 a 12")
+			.max(12, "As parcelas vão de 2 a 12")
+			.nullable(),
+		// sem .default(): no PATCH ele apagaria o que já está salvo
+		interest_free: z.boolean(),
 		emails: z
 			.array(z.email({ error: "Há um e-mail inválido na lista" }), {
 				error: "Lista de e-mails inválida",
@@ -65,6 +73,7 @@ type Counts = { opened: number; checkout: number; paid: number };
 function merge(row: LinkRow, b: Partial<LinkInput>): LinkRow {
 	const before = linkFields(row);
 	const n = { ...before, ...b };
+	const allowInstallments = n.plan === "annual" && n.allow_installments;
 	return {
 		...row,
 		name: n.name,
@@ -73,7 +82,9 @@ function merge(row: LinkRow, b: Partial<LinkInput>): LinkRow {
 		priceCents: n.price_cents,
 		// cada opção só existe no plano dela
 		monthlyCycles: n.plan === "monthly" ? n.monthly_cycles : null,
-		allowInstallments: n.plan === "annual" && n.allow_installments,
+		allowInstallments,
+		maxInstallments: allowInstallments ? n.max_installments : null,
+		interestFree: allowInstallments && n.interest_free,
 		emails: n.emails,
 		maxPaid: n.max_paid,
 		startsAt: new Date(n.starts_at),
@@ -91,6 +102,8 @@ function linkFields(l: LinkRow): LinkInput {
 		price_cents: l.priceCents,
 		monthly_cycles: l.monthlyCycles,
 		allow_installments: l.allowInstallments,
+		max_installments: l.maxInstallments,
+		interest_free: l.interestFree,
 		emails: l.emails,
 		max_paid: l.maxPaid,
 		starts_at: l.startsAt.toISOString(),

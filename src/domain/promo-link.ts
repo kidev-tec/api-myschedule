@@ -1,6 +1,12 @@
 /** Link de promoção avulsa: código, situação e quem pode usar. */
 import { randomInt } from "node:crypto";
-import { type Plan, promotionStatus } from "./pricing.js";
+import {
+	type Installment,
+	installmentOptions,
+	MAX_INSTALLMENTS,
+	type Plan,
+	promotionStatus,
+} from "./pricing.js";
 
 // sem 0/O, 1/I/L: dá para ler e digitar sem confundir
 const ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
@@ -22,6 +28,8 @@ export type PromoLink = {
 	priceCents: number;
 	monthlyCycles: number | null;
 	allowInstallments: boolean;
+	maxInstallments: number | null;
+	interestFree: boolean;
 	emails: string[];
 	maxPaid: number | null;
 	startsAt: Date;
@@ -51,4 +59,28 @@ export function promoLinkStatus(
 /** Lista vazia = qualquer pessoa com o link. */
 export function emailAllowed(link: Pick<PromoLink, "emails">, email: string) {
 	return link.emails.length === 0 || link.emails.includes(email.toLowerCase());
+}
+
+/** Parcelas do link: tabela geral ou sem juros, até o limite dele. */
+export function linkInstallments(
+	link: Pick<
+		PromoLink,
+		| "plan"
+		| "priceCents"
+		| "allowInstallments"
+		| "maxInstallments"
+		| "interestFree"
+	>,
+	generalRates: Record<string, number>,
+): Installment[] {
+	if (link.plan !== "annual" || !link.allowInstallments) return [];
+	const max = link.maxInstallments ?? MAX_INSTALLMENTS;
+	const rates = link.interestFree
+		? Object.fromEntries(
+				Array.from({ length: MAX_INSTALLMENTS }, (_, i) => [String(i + 1), 0]),
+			)
+		: generalRates;
+	return installmentOptions(link.priceCents, rates).filter(
+		(i) => i.count <= max,
+	);
 }

@@ -103,7 +103,7 @@ describe("planos que o app recebe", () => {
 describe("parcelas", () => {
 	it("só as que têm juros definidos; total = parcela × quantidade", () => {
 		expect(installmentOptions(64990, { "3": 0, "12": 1250 })).toEqual([
-			{ count: 3, installment_cents: 21664, total_cents: 64992 },
+			{ count: 3, installment_cents: 21663, total_cents: 64989 },
 			{ count: 12, installment_cents: 6093, total_cents: 73116 },
 		]);
 		expect(installmentOptions(64990, {})).toEqual([]);

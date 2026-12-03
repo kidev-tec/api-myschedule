@@ -63,8 +63,10 @@ export function installmentOptions(
 	for (let count = 2; count <= MAX_INSTALLMENTS; count++) {
 		const rate = rates[String(count)];
 		if (rate === undefined) continue;
-		// arredonda a parcela para cima: o total é sempre parcela × quantidade
-		const each = Math.ceil((priceCents * (10_000 + rate)) / 10_000 / count);
+		// o total é sempre parcela × quantidade: com juros arredonda para cima;
+		// sem juros, para baixo, para nunca passar do preço anunciado
+		const exact = (priceCents * (10_000 + rate)) / 10_000 / count;
+		const each = rate === 0 ? Math.floor(exact) : Math.ceil(exact);
 		if (each < MIN_CENTS) continue;
 		list.push({ count, installment_cents: each, total_cents: each * count });
 	}

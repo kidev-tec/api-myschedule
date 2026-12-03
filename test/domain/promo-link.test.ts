@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	emailAllowed,
+	linkInstallments,
 	newPromoCode,
 	promoLinkStatus,
 } from "../../src/domain/promo-link.js";
@@ -36,5 +37,46 @@ describe("link de promoção", () => {
 		expect(emailAllowed({ emails: [] }, "a@b.com")).toBe(true);
 		expect(emailAllowed({ emails: ["a@b.com"] }, "A@B.com")).toBe(true);
 		expect(emailAllowed({ emails: ["a@b.com"] }, "x@b.com")).toBe(false);
+	});
+});
+
+describe("parcelas do link", () => {
+	const annual = {
+		plan: "annual" as const,
+		priceCents: 30000,
+		allowInstallments: true,
+		maxInstallments: null,
+		interestFree: false,
+	};
+	const rates = { "2": 0, "6": 500, "12": 1250 };
+	const counts = (over: object) =>
+		linkInstallments({ ...annual, ...over }, rates).map((i) => i.count);
+
+	it("usa a tabela geral até o limite do link", () => {
+		expect(counts({})).toEqual([2, 6, 12]);
+		expect(counts({ maxInstallments: 6 })).toEqual([2, 6]);
+	});
+
+	it("sem juros: oferece todas até o limite, mesmo sem tabela", () => {
+		const free = linkInstallments(
+			{ ...annual, interestFree: true, maxInstallments: 7 },
+			{},
+		);
+		expect(free.map((i) => i.count)).toEqual([2, 3, 4, 5, 6, 7]);
+		// nunca passa do preço anunciado
+		for (const i of free) expect(i.total_cents).toBeLessThanOrEqual(30000);
+		expect(free.at(-1)).toEqual({
+			count: 7,
+			installment_cents: 4285,
+			total_cents: 29995,
+		});
+		expect(counts({ interestFree: true })).toHaveLength(11);
+	});
+
+	it("mensal ou parcelamento desmarcado: só à vista", () => {
+		expect(counts({ allowInstallments: false, interestFree: true })).toEqual(
+			[],
+		);
+		expect(counts({ plan: "monthly" })).toEqual([]);
 	});
 });
