@@ -1,6 +1,6 @@
 {
   "name": "minha-agenda-api",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "description": "API do Minha Agenda — agenda profissional para egressos da Oficina da Beleza",
   "type": "module",
   "scripts": {
