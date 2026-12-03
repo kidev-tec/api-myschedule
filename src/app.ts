@@ -101,6 +101,8 @@ export function createApp(opts: {
 	// autenticação da chamada vem pelo parâmetro state (uid do business).
 	const readOnlyPaths = [
 		"/v1/auth/sync",
+		// LGPD art. 18, VI: excluir a própria conta não depende de assinatura
+		"/v1/auth/account",
 		"/v1/gcal/callback",
 		"/v1/businesses/",
 		"/v1/internal/",
