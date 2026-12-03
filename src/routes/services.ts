@@ -28,6 +28,7 @@ import {
 	users,
 	workingHours,
 } from "../db/schema.js";
+import { effectiveStatus } from "../domain/access.js";
 import { isValidBufferMin, isValidDurationMin } from "../domain/duration.js";
 import {
 	activeKitsWith,
@@ -35,6 +36,7 @@ import {
 	kitItemsFor,
 	validateKitItems,
 } from "../domain/service-kits.js";
+import { provisionUser } from "../services/provision-user.js";
 import type { AppEnv } from "../types.js";
 
 // Duração de serviço: mesma regra da duração por agendamento (5..480, de
@@ -339,14 +341,16 @@ export function meRoutes(databaseUrl: string) {
 
 	routes.get("/me", async (c) => {
 		const authUser = c.get("authUser");
-		const me = (
-			await db
-				.select()
-				.from(users)
-				.where(eq(users.firebaseUid, authUser.uid))
-				.limit(1)
-		)[0];
-		if (!me) return c.json({ error: "Usuário não encontrado" }, 404);
+		// Conta do Firebase sem espelho: cria aqui (apps até 2.1.1 pulam o
+		// /auth/sync no cadastro e só chamam /me).
+		const me =
+			(
+				await db
+					.select()
+					.from(users)
+					.where(eq(users.firebaseUid, authUser.uid))
+					.limit(1)
+			)[0] ?? (await provisionUser(db, authUser)).user;
 		const biz = (
 			await db
 				.select()
@@ -377,7 +381,10 @@ export function meRoutes(databaseUrl: string) {
 			slug: biz.slug,
 			business_type: biz.businessType,
 			timezone: biz.timezone,
-			subscription_status: biz.subscriptionStatus,
+			subscription_status: effectiveStatus(
+				biz.subscriptionStatus,
+				biz.trialEndsAt,
+			),
 			trial_ends_at: biz.trialEndsAt,
 			logo_url: biz.logoData ? `/v1/businesses/${biz.slug}/logo` : null,
 			theme_color: biz.themeColor,

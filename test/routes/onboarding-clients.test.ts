@@ -876,7 +876,7 @@ describe("/v1/clients", () => {
 		});
 		expect(bad.status).toBe(400);
 
-		// GET /me de ghost → 404
+		// GET /me de ghost cria a conta (ver provision-user.test.ts); PATCH não
 		const ghostUid = `ghost7-${Date.now()}`;
 		verifyMock.mockImplementation(async (token: string) => {
 			if (token !== h.Authorization.slice(7) && token !== ghostUid)
@@ -884,7 +884,6 @@ describe("/v1/clients", () => {
 			return { uid: token, email: `${token}@t.com`, name: "Pro Teste" };
 		});
 		const ghost = { Authorization: `Bearer ${ghostUid}` };
-		expect((await app.request("/v1/me", { headers: ghost })).status).toBe(404);
 		expect(
 			(
 				await app.request("/v1/me", {
@@ -1006,6 +1005,22 @@ describe("/v1/clients", () => {
 				})
 			).status,
 		).toBe(201);
+
+		// degustação vencida → 402 e o /me manda assinar (incomplete)
+		await sql`update businesses set trial_ends_at = now() - interval '1 minute' where id = ${bizId}`;
+		const expired = await app.request("/v1/services", {
+			method: "POST",
+			headers: { "content-type": "application/json", ...h },
+			body: JSON.stringify({ name: "W", duration_min: 30, price_cents: 0 }),
+		});
+		expect(expired.status).toBe(402);
+		expect(await expired.json()).toMatchObject({
+			subscription_status: "incomplete",
+		});
+		const me = await app.request("/v1/me", { headers: h });
+		expect(await me.json()).toMatchObject({
+			subscription_status: "incomplete",
+		});
 
 		// canceled → 402
 		await sql`update businesses set subscription_status = 'canceled' where id = ${bizId}`;

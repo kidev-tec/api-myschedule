@@ -37,6 +37,7 @@ import { professionalLinkRoutes } from "./routes/professional-links.js";
 import { publicBookingRoutes } from "./routes/public-booking.js";
 import { schoolRoutes } from "./routes/school.js";
 import { meRoutes, servicesRoutes } from "./routes/services.js";
+import { ticketRoutes } from "./routes/tickets.js";
 import { timeOffRoutes } from "./routes/time-offs.js";
 import { versionRoutes } from "./routes/version.js";
 import { waitlistRoutes } from "./routes/waitlist.js";
@@ -100,6 +101,8 @@ export function createApp(opts: {
 	// autenticação da chamada vem pelo parâmetro state (uid do business).
 	const readOnlyPaths = [
 		"/v1/auth/sync",
+		// LGPD art. 18, VI: excluir a própria conta não depende de assinatura
+		"/v1/auth/account",
 		"/v1/gcal/callback",
 		"/v1/businesses/",
 		"/v1/internal/",
@@ -141,6 +144,9 @@ export function createApp(opts: {
 	app.route("/v1", notificationRoutes(opts.databaseUrl));
 	// 0026: vínculos agregador ↔ profissional
 	app.route("/v1", professionalLinkRoutes(opts.databaseUrl));
+	// Sistema de chamados (SPEC-tickets-mvp): assinante abre/responde, staff
+	// responde via /v1/admin/tickets/* (montado no adminRoutes, guard próprio).
+	app.route("/v1", ticketRoutes(opts.databaseUrl));
 	// módulo de finanças (.planning/financas) — escrita sujeita ao paywall
 	app.route("/v1", financeRoutes(opts.databaseUrl));
 	app.route("/v1", financeExpenseRoutes(opts.databaseUrl));

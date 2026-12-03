@@ -3,15 +3,15 @@
  *
  * Chamado pelo app no 1º login (e a cada login para refresh do perfil).
  * Fluxo: middleware já validou o ID token → aqui fazemos upsert por
- * firebase_uid. Se o usuário é novo, cria também o business com status
- * 'incomplete' (fim da gratuidade — SPEC v1.0.0)
+ * firebase_uid. Se o usuário é novo, cria também o business com
+ * 7 dias de degustação (domain/access.ts)
  * — o MVP trata 1 profissional = 1 business (multi-profissional no mesmo
  * business entra em F2 via convite).
  *
  * Idempotente: chamar 2x não duplica nada.
  */
 
-import { and, eq, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { getDb } from "../db/connection.js";
 import {
@@ -28,23 +28,16 @@ import {
 	serviceKitItems,
 	services,
 	subscriptions,
+	supportTickets,
 	transactions,
 	users,
 	workingHours,
 } from "../db/schema.js";
+import { cancelSubscription, loadAsaasConfig } from "../services/asaas.js";
+import { provisionUser } from "../services/provision-user.js";
 import type { AppEnv } from "../types.js";
 
-export function slugify(name: string): string {
-	return (
-		name
-			.normalize("NFD")
-			.replace(/[\u0300-\u036f]/g, "")
-			.toLowerCase()
-			.replace(/[^a-z0-9]+/g, "-")
-			.replace(/(^-|-$)/g, "")
-			.slice(0, 60) || "prof"
-	);
-}
+export { slugify } from "../services/provision-user.js";
 
 export function authSyncRoutes(databaseUrl: string) {
 	const db = getDb(databaseUrl);
@@ -58,7 +51,7 @@ export function authSyncRoutes(databaseUrl: string) {
 		const name =
 			(typeof body.name === "string" && body.name.trim()) ||
 			authUser.name ||
-			"Profissional";
+			undefined;
 		// Segmento pode vir no 1º sync (onboarding passo 0). Se veio e é
 		// válido, define o business já na criação (default segue 'beauty').
 		const SYNC_SEGMENTS = [
@@ -87,73 +80,28 @@ export function authSyncRoutes(databaseUrl: string) {
 
 		const user = existing.at(0);
 		if (user) {
-			// atualiza nome/email se mudaram no Firebase
-			await db
-				.update(users)
-				.set({ name, email: authUser.email ?? user.email })
-				.where(eq(users.id, user.id));
+			// atualiza nome/email se mudaram no Firebase; token sem nome (logo
+			// após o cadastro) não pode apagar o nome que já está salvo
+			const fresh = {
+				name: name ?? user.name,
+				email: authUser.email ?? user.email,
+			};
+			await db.update(users).set(fresh).where(eq(users.id, user.id));
 			const biz = await db
 				.select()
 				.from(businesses)
 				.where(eq(businesses.id, user.businessId))
 				.limit(1);
 			return c.json({
-				user: { ...user, name, email: authUser.email ?? user.email },
+				user: { ...user, ...fresh },
 				business: biz[0] ?? null,
 			});
 		}
 
 		// 2) novo usuário → cria business + user em transação
-		const created = await db.transaction(async (tx) => {
-			const slugBase = slugify(name);
-			// uid completo (128 chars) garante unicidade mesmo com nomes iguais
-			const slug = `${slugBase}-${authUser.uid.toLowerCase()}`.slice(0, 80);
-
-			// Índice 0004 (nome+segmento): no 1º sync o segmento é o default
-			// 'beauty'. Se já existir homônimo, sufixa o uid (app renomeia no
-			// onboarding via PATCH /me).
-			const defaultSegment = syncSegment ?? "beauty";
-			const clash = await tx
-				.select({ id: businesses.id })
-				.from(businesses)
-				.where(
-					and(
-						sql`lower(btrim(${businesses.name})) = lower(btrim(${name}))`,
-						eq(businesses.businessType, defaultSegment),
-					),
-				)
-				.limit(1);
-			const bizName =
-				clash.length > 0 ? `${name} · ${authUser.uid}`.slice(0, 120) : name;
-
-			const biz = (
-				await tx
-					.insert(businesses)
-					.values({
-						name: bizName,
-						slug,
-						...(syncSegment ? { businessType: syncSegment } : {}),
-						// fim da gratuidade (SPEC v1.0.0): novo usuário nasce
-						// 'incomplete' — sem trial, sem trialEndsAt (NULL)
-						subscriptionStatus: "incomplete",
-					})
-					.returning()
-			).at(0);
-			/* v8 ignore next -- defensivo: INSERT..RETURNING nunca é vazio no Postgres */
-			if (!biz) throw new Error("falha ao criar business");
-			const user = (
-				await tx
-					.insert(users)
-					.values({
-						businessId: biz.id,
-						firebaseUid: authUser.uid,
-						email: authUser.email ?? "",
-						name,
-						role: "owner",
-					})
-					.returning()
-			).at(0);
-			return { user, business: biz };
+		const created = await provisionUser(db, authUser, {
+			name,
+			segment: syncSegment,
 		});
 
 		return c.json(created, 201);
@@ -166,6 +114,9 @@ export function authSyncRoutes(databaseUrl: string) {
 	 * dentro de uma transação. O registro no Firebase Auth é removido depois
 	 * (best-effort: se falhar, o Postgres já está limpo e o login seguinte
 	 * recria um user órfão novo via sync — nunca trava a exclusão).
+	 *
+	 * Antes de tudo cancela a assinatura no Asaas: sem a conta, a pessoa não
+	 * teria como parar a cobrança. Se o cancelamento falhar, nada é apagado.
 	 *
 	 * App chama com confirmação dupla (digitar EXCLUIR) — ver settings_page.
 	 */
@@ -181,6 +132,30 @@ export function authSyncRoutes(databaseUrl: string) {
 		/* v8 ignore next -- atingível (teste 404 abaixo cobre), mas o v8 coverage
 		   com pool: forks desloca coveredBy entre workers neste arquivo */
 		if (!me) return c.json({ error: "Usuário não encontrado" }, 404);
+
+		const biz = (
+			await db
+				.select({ subscriptionId: businesses.asaasSubscriptionId })
+				.from(businesses)
+				.where(eq(businesses.id, me.businessId))
+				.limit(1)
+		)[0]!;
+		if (biz.subscriptionId) {
+			try {
+				const config = loadAsaasConfig(process.env);
+				if (!config) throw new Error("ASAAS_API_KEY ausente");
+				await cancelSubscription(config, biz.subscriptionId);
+			} catch (e) {
+				console.error("[conta] falha ao cancelar a assinatura no Asaas:", e);
+				return c.json(
+					{
+						error:
+							"Não conseguimos cancelar sua assinatura agora, então sua conta não foi excluída. Tente de novo em alguns minutos.",
+					},
+					503,
+				);
+			}
+		}
 
 		await db.transaction(async (tx) => {
 			// ordem FK: netos → filhos → business/user por último
@@ -223,6 +198,10 @@ export function authSyncRoutes(databaseUrl: string) {
 			await tx.delete(services).where(eq(services.businessId, me.businessId));
 			await tx.delete(workingHours).where(eq(workingHours.userId, me.id));
 			await tx.delete(deviceTokens).where(eq(deviceTokens.userId, me.id));
+			// 0036: chamados (created_by → users); as mensagens caem em cascata
+			await tx
+				.delete(supportTickets)
+				.where(eq(supportTickets.businessId, me.businessId));
 			await tx.delete(users).where(eq(users.id, me.id));
 			await tx.delete(businesses).where(eq(businesses.id, me.businessId));
 		});

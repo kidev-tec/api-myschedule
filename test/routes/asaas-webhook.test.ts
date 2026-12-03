@@ -219,6 +219,25 @@ describe("POST /webhooks/asaas", () => {
 		expect(await statusOf(bizId)).toBe("canceled");
 	});
 
+	it.each(["pilot", "incomplete"])(
+		"quem nunca pagou (%s): vencida/cancelada não mudam o status; pagar ativa",
+		async (status) => {
+			const customer = `cus_never_${status}`;
+			const bizId = await createBusinessWithCustomer(
+				`Pro Teste Wh ${status}`,
+				customer,
+				status,
+			);
+			for (const event of ["PAYMENT_OVERDUE", "SUBSCRIPTION_DELETED"]) {
+				const res = await hook({ event, payment: { customer } });
+				expect(await res.json()).toEqual({ ok: true, ignored: true });
+				expect(await statusOf(bizId)).toBe(status);
+			}
+			await hook({ event: "PAYMENT_CONFIRMED", payment: { customer } });
+			expect(await statusOf(bizId)).toBe("active");
+		},
+	);
+
 	it("idempotente: evento repetido não muda nada (e responde 200)", async () => {
 		const bizId = await createBusinessWithCustomer(
 			"Pro Teste Wh Dup",

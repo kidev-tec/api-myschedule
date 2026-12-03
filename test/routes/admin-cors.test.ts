@@ -20,12 +20,13 @@ function preflight(
 	app: ReturnType<typeof makeApp>,
 	origin: string,
 	path = "/v1/admin/tenants",
+	method = "PATCH",
 ) {
 	return app.request(path, {
 		method: "OPTIONS",
 		headers: {
 			Origin: origin,
-			"Access-Control-Request-Method": "PATCH",
+			"Access-Control-Request-Method": method,
 			"Access-Control-Request-Headers": "authorization,content-type",
 		},
 	});
@@ -42,6 +43,18 @@ describe("CORS do painel admin", () => {
 		const headers = r.headers.get("access-control-allow-headers") ?? "";
 		expect(headers.toLowerCase()).toContain("authorization");
 		expect(headers.toLowerCase()).toContain("content-type");
+	});
+
+	it("preflight libera POST: o painel responde chamados (/admin/tickets/:id/messages)", async () => {
+		const r = await preflight(
+			makeApp(),
+			SITE,
+			"/v1/admin/tickets/00000000-0000-0000-0000-000000000000/messages",
+			"POST",
+		);
+		expect(r.status).toBe(204);
+		expect(allowed(r)).toBe(SITE);
+		expect(r.headers.get("access-control-allow-methods")).toContain("POST");
 	});
 
 	it("outro site não é liberado", async () => {

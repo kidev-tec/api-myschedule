@@ -4,7 +4,16 @@
  */
 
 import postgres from "postgres";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 
 const verifyMock = vi.hoisted(() => vi.fn());
 const deleteSpy = vi.hoisted(() => vi.fn(async () => {}));
@@ -181,6 +190,117 @@ describe("DELETE /v1/auth/account", () => {
 		for (const k of Object.keys(row)) {
 			expect(row[k]).toBe(0);
 		}
+	});
+
+	it.each(["incomplete", "canceled", "past_due"])(
+		"sem assinatura em dia (%s) exclui a conta (LGPD)",
+		async (status) => {
+			const h = authed(uid());
+			const u = h.Authorization.slice("Bearer ".length);
+			await app.request("/v1/auth/sync", {
+				method: "POST",
+				headers: { "content-type": "application/json", ...h },
+				body: JSON.stringify({ name: `Pro AccDel ${status}` }),
+			});
+			const bizId = await bizIdOf(u);
+			await sql`UPDATE businesses SET subscription_status = ${status} WHERE id = ${bizId}`;
+			// o paywall segue valendo para o resto
+			const write = await app.request("/v1/services", {
+				method: "POST",
+				headers: { "content-type": "application/json", ...h },
+				body: JSON.stringify({ name: "X", duration_min: 30, price_cents: 0 }),
+			});
+			expect(write.status).toBe(402);
+
+			deleteSpy.mockClear();
+			const res = await app.request("/v1/auth/account", {
+				method: "DELETE",
+				headers: h,
+			});
+			expect(res.status).toBe(200);
+			expect(await bizIdOf(u)).toBe("");
+			expect(
+				await sql`SELECT 1 FROM businesses WHERE id = ${bizId}`,
+			).toHaveLength(0);
+			expect(deleteSpy).toHaveBeenCalledWith(u);
+		},
+	);
+
+	describe("assinatura no Asaas", () => {
+		const fetchMock = vi.fn();
+		async function subscriber() {
+			const h = authed(uid());
+			const u = h.Authorization.slice("Bearer ".length);
+			await app.request("/v1/auth/sync", {
+				method: "POST",
+				headers: { "content-type": "application/json", ...h },
+				body: JSON.stringify({ name: `Pro AccDel ${u}` }),
+			});
+			await sql`UPDATE businesses SET asaas_subscription_id = 'sub_1',
+				subscription_status = 'past_due' WHERE id = ${await bizIdOf(u)}`;
+			return { h, u };
+		}
+		const remove = (h: Record<string, string>) =>
+			app.request("/v1/auth/account", { method: "DELETE", headers: h });
+
+		beforeEach(() => {
+			fetchMock.mockReset();
+			vi.stubGlobal("fetch", fetchMock);
+			vi.stubEnv("ASAAS_API_KEY", "k");
+			vi.stubEnv("ASAAS_BASE_URL", "https://asaas.test");
+			deleteSpy.mockClear();
+		});
+		afterEach(() => {
+			vi.unstubAllGlobals();
+			vi.unstubAllEnvs();
+		});
+
+		it.each([
+			["cancela", 200, '{"deleted":true}'],
+			["já não existia lá (404)", 404, "{}"],
+		])("%s → exclui a conta", async (_, status, body) => {
+			const { h, u } = await subscriber();
+			fetchMock.mockResolvedValueOnce(new Response(body, { status }));
+			expect((await remove(h)).status).toBe(200);
+			expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+				"https://asaas.test/v3/subscriptions/sub_1",
+				expect.objectContaining({ method: "DELETE" }),
+			);
+			expect(await bizIdOf(u)).toBe("");
+		});
+
+		it("Asaas falha → 503, nada apagado; tentar de novo funciona", async () => {
+			const { h, u } = await subscriber();
+			fetchMock.mockResolvedValueOnce(new Response("erro", { status: 500 }));
+			const res = await remove(h);
+			expect(res.status).toBe(503);
+			expect(((await res.json()) as { error: string }).error).toContain(
+				"não foi excluída",
+			);
+			expect(await bizIdOf(u)).not.toBe("");
+			expect(deleteSpy).not.toHaveBeenCalled();
+
+			fetchMock.mockResolvedValueOnce(new Response("{}", { status: 200 }));
+			expect((await remove(h)).status).toBe(200);
+		});
+
+		it("sem chave do Asaas no servidor → 503, nada apagado", async () => {
+			const { h, u } = await subscriber();
+			vi.stubEnv("ASAAS_API_KEY", "");
+			expect((await remove(h)).status).toBe(503);
+			expect(fetchMock).not.toHaveBeenCalled();
+			expect(await bizIdOf(u)).not.toBe("");
+			vi.stubEnv("ASAAS_API_KEY", "k");
+			fetchMock.mockResolvedValueOnce(new Response("{}", { status: 200 }));
+			await remove(h);
+		});
+
+		it("nunca assinou → não chama o Asaas", async () => {
+			const { h, u } = await subscriber();
+			await sql`UPDATE businesses SET asaas_subscription_id = NULL WHERE id = ${await bizIdOf(u)}`;
+			expect((await remove(h)).status).toBe(200);
+			expect(fetchMock).not.toHaveBeenCalled();
+		});
 	});
 
 	it("rota exige auth (401 sem token)", async () => {
