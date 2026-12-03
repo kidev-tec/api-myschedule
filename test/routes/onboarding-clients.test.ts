@@ -876,7 +876,7 @@ describe("/v1/clients", () => {
 		});
 		expect(bad.status).toBe(400);
 
-		// GET /me de ghost → 404
+		// GET /me de ghost cria a conta (ver provision-user.test.ts); PATCH não
 		const ghostUid = `ghost7-${Date.now()}`;
 		verifyMock.mockImplementation(async (token: string) => {
 			if (token !== h.Authorization.slice(7) && token !== ghostUid)
@@ -884,7 +884,6 @@ describe("/v1/clients", () => {
 			return { uid: token, email: `${token}@t.com`, name: "Pro Teste" };
 		});
 		const ghost = { Authorization: `Bearer ${ghostUid}` };
-		expect((await app.request("/v1/me", { headers: ghost })).status).toBe(404);
 		expect(
 			(
 				await app.request("/v1/me", {
