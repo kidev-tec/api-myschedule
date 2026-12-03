@@ -51,6 +51,17 @@ export const TICKET_STATUSES = [
 	"closed",
 ] as const;
 
+/**
+ * QA F1: transições válidas de PATCH (SPEC RF-03) — cadeia linear com
+ * reabertura apenas resolved→open; closed é terminal.
+ */
+const VALID_TRANSITIONS = new Set([
+	"open→in_progress",
+	"in_progress→resolved",
+	"resolved→closed",
+	"resolved→open",
+]);
+
 /** Insere linha de auditoria dentro da transação da mutação. Falha aborta. */
 export async function appendAdminAudit(
 	tx: Db | Parameters<Parameters<Db["transaction"]>[0]>[0],
@@ -785,6 +796,20 @@ export function adminRoutes(databaseUrl: string) {
 		if (!TICKET_TRANSITIONS[ticket.status]!.includes(status)) {
 			return c.json(
 				{ error: `Transição inválida: ${ticket.status} → ${status}.` },
+				400,
+			);
+		}
+
+		// QA F1: cadeia do SPEC RF-03 — open→in_progress→resolved→closed,
+		// com reabertura só de resolved→open. closed é terminal.
+		if (
+			ticket.status === status ||
+			!VALID_TRANSITIONS.has(`${ticket.status}→${status}`)
+		) {
+			return c.json(
+				{
+					error: `Transição inválida: ${ticket.status} → ${status}. Cadeia: open → in_progress → resolved → closed (reabrir apenas resolved → open).`,
+				},
 				400,
 			);
 		}

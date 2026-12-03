@@ -662,6 +662,8 @@ export const supportTickets = pgTable(
 			.notNull()
 			.references(() => businesses.id, { onDelete: "cascade" }),
 		subject: varchar("subject", { length: 140 }).notNull(),
+		// QA F3: body espelhado do seed (RF-01 modela coluna em support_tickets)
+		body: varchar("body", { length: 2000 }).notNull().default(""),
 		status: varchar("status", { length: 20 }).notNull().default("open"),
 		createdByUserId: uuid("created_by_user_id")
 			.notNull()
