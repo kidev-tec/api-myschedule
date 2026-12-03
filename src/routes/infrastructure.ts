@@ -5,7 +5,7 @@
  * - POST /internal/appointment-reminders — lembretes de compromisso (F2)
  */
 
-import { and, eq, gt, lte, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, lte, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { type Db, getDb } from "../db/connection.js";
 import {
@@ -118,8 +118,10 @@ export function internalRoutes(databaseUrl: string) {
 	 * confirmados/pending que começam entre agora e 24h, cujo lembrete ainda
 	 * não foi enviado, e manda push pro prestador via FCM.
 	 *
-	 * Idempotência: appointments.reminderSentAt (migration 0014) marca o
-	 * envio — repetir o job não duplica push.
+	 * Idempotência: appointments.reminderSentAt (migration 0014) é reservado
+	 * antes do envio — repetir o job, mesmo ao mesmo tempo, não duplica push.
+	 * Entrega no máximo uma vez: se o processo cair entre a reserva e o envio,
+	 * o lembrete daquele agendamento não é reenviado.
 	 */
 	routes.post("/internal/appointment-reminders", async (c) => {
 		const expected = process.env.INTERNAL_KEY;
@@ -159,6 +161,20 @@ export function internalRoutes(databaseUrl: string) {
 
 		let sent = 0;
 		for (const appt of rows) {
+			// Reserva ANTES de enviar: com chamadas simultâneas, só uma consegue
+			// marcar a linha; as outras pulam (sem lembrete duplicado).
+			const claimed = await db
+				.update(appointments)
+				.set({ reminderSentAt: now })
+				.where(
+					and(
+						eq(appointments.id, appt.id),
+						isNull(appointments.reminderSentAt),
+					),
+				)
+				.returning({ id: appointments.id });
+			if (claimed.length === 0) continue;
+
 			const when = appt.startsAt.toLocaleString("pt-BR", {
 				day: "2-digit",
 				month: "2-digit",
@@ -177,10 +193,6 @@ export function internalRoutes(databaseUrl: string) {
 					starts_at: appt.startsAt.toISOString(),
 				},
 			});
-			await db
-				.update(appointments)
-				.set({ reminderSentAt: now })
-				.where(eq(appointments.id, appt.id));
 			sent++;
 		}
 		return c.json({ sent, checked: rows.length });
