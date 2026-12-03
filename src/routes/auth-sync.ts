@@ -33,7 +33,6 @@ import {
 	users,
 	workingHours,
 } from "../db/schema.js";
-import { newAccountTrial } from "../domain/access.js";
 import { cancelSubscription, loadAsaasConfig } from "../services/asaas.js";
 import { provisionUser } from "../services/provision-user.js";
 import type { AppEnv } from "../types.js";
