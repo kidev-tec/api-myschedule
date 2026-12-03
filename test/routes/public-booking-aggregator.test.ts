@@ -140,6 +140,23 @@ async function notificationsOf(userId: string, type: string) {
 	return [];
 }
 
+// Igual a notificationsOf, mas espera até existir linha que satisfaça `where`.
+// Sem isso o helper pode devolver notificações de testes anteriores do mesmo
+// arquivo antes da notificação relevante ser gravada (race sob carga).
+async function notificationsWhere(
+	userId: string,
+	type: string,
+	where: (n: { body: string }) => boolean,
+) {
+	for (let i = 0; i < 50; i++) {
+		const rows = await sql<{ body: string; data: Record<string, string> }[]>`
+      SELECT body, data FROM notifications WHERE user_id = ${userId} AND type = ${type}`;
+		if (rows.some(where)) return rows;
+		await new Promise((r) => setTimeout(r, 20));
+	}
+	return [];
+}
+
 let agg: Acc;
 let proA: Acc;
 let proB: Acc;
@@ -372,9 +389,15 @@ describe("POST /p/:slug/book pelo agregador", () => {
 			client_business: proA.businessId,
 		});
 
-		const proN = await notificationsOf(proA.userId, "new_booking");
+		const proN = await notificationsWhere(proA.userId, "new_booking", (n) =>
+			n.body.includes("Cliente Agg"),
+		);
 		expect(proN.some((n) => n.body.includes("Cliente Agg"))).toBe(true);
-		const aggN = await notificationsOf(agg.userId, "aggregator_booking");
+		const aggN = await notificationsWhere(
+			agg.userId,
+			"aggregator_booking",
+			(n) => n.body.includes(proA.name),
+		);
 		expect(aggN).toHaveLength(1);
 		expect(aggN[0]?.body).toContain(proA.name);
 		// sem dados do cliente para o agregador

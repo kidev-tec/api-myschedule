@@ -4,6 +4,7 @@
 
 CREATE TABLE IF NOT EXISTS "support_tickets" (
   "id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+  "protocol_number" varchar(20) NOT NULL,
   "business_id" uuid NOT NULL REFERENCES "businesses"("id") ON DELETE CASCADE,
   "subject" varchar(140) NOT NULL,
   "status" varchar(20) NOT NULL DEFAULT 'open',
@@ -38,3 +39,7 @@ ALTER TABLE "support_tickets" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "support_tickets" FORCE ROW LEVEL SECURITY;
 ALTER TABLE "support_ticket_messages" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "support_ticket_messages" FORCE ROW LEVEL SECURITY;
+
+-- protocolo único global (SPEC-tickets-mvp v1.1.0 RF-01: AAAAMMDD-NNNNN)
+CREATE UNIQUE INDEX IF NOT EXISTS "support_tickets_protocol_uq"
+  ON "support_tickets" ("protocol_number");

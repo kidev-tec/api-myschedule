@@ -23,7 +23,6 @@ import {
 	pgEnum,
 	pgTable,
 	primaryKey,
-	serial,
 	text,
 	time,
 	timestamp,
@@ -658,6 +657,7 @@ export const supportTickets = pgTable(
 	"support_tickets",
 	{
 		id: uuid("id").defaultRandom().primaryKey(),
+		protocolNumber: varchar("protocol_number", { length: 20 }).notNull(),
 		businessId: uuid("business_id")
 			.notNull()
 			.references(() => businesses.id, { onDelete: "cascade" }),
@@ -676,6 +676,7 @@ export const supportTickets = pgTable(
 	(t) => [
 		index("support_tickets_status_created_idx").on(t.status, t.createdAt),
 		index("support_tickets_business_idx").on(t.businessId, t.createdAt),
+		uniqueIndex("support_tickets_protocol_uq").on(t.protocolNumber),
 	],
 );
 
@@ -693,7 +694,9 @@ export const supportTicketMessages = pgTable(
 			.notNull()
 			.defaultNow(),
 	},
-	(t) => [index("support_ticket_messages_ticket_idx").on(t.ticketId, t.createdAt)],
+	(t) => [
+		index("support_ticket_messages_ticket_idx").on(t.ticketId, t.createdAt),
+	],
 );
 
 /**

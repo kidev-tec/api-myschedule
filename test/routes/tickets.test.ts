@@ -67,38 +67,33 @@ async function fixture(): Promise<Fix> {
 
 	const tenantRows = await sqlx`
 		INSERT INTO businesses (name, slug, subscription_status)
-		VALUES ('Studio Chamados', ${`tkt-${adminToken}`}, 'active')
+		VALUES (${"Studio Chamados " + adminToken}, ${`tkt-${adminToken}`}, 'active')
 		RETURNING id`;
 	const tenantId = tenantRows[0]?.id as string;
 	const otherRows = await sqlx`
 		INSERT INTO businesses (name, slug, subscription_status)
-		VALUES ('Barbearia X', ${`tkt-other-${adminToken}`}, 'active')
+		VALUES (${"Barbearia X " + adminToken}, ${`tkt-other-${adminToken}`}, 'active')
 		RETURNING id`;
 	const otherTenantId = otherRows[0]?.id as string;
 
 	const ownerUser = await sqlx`
 		INSERT INTO users (firebase_uid, name, email, business_id, role)
-		VALUES (${ownerToken}, 'Owner', ${ownerToken}@t.com, ${tenantId}, 'owner')
+		VALUES (${ownerToken}, 'Owner', ${`${ownerToken}@t.com`}, ${tenantId}, 'owner')
 		RETURNING id`;
 	const otherUser = await sqlx`
 		INSERT INTO users (firebase_uid, name, email, business_id, role)
-		VALUES (${otherToken}, 'Other', ${otherToken}@t.com, ${otherTenantId}, 'owner')
+		VALUES (${otherToken}, 'Other', ${`${otherToken}@t.com`}, ${otherTenantId}, 'owner')
 		RETURNING id`;
 	// admin platform_admin (business interno)
-	await sqlx`
+	const internalRows = await sqlx`
 		INSERT INTO businesses (name, slug, is_platform_internal, subscription_status)
-		VALUES ('AGENVA Platform', ${`int-${adminToken}`}, true, 'active')`;
-
-	await sqlx`
-		UPDATE users SET role = 'platform_admin'
-		WHERE firebase_uid = ${adminToken}
-		OR id NOT IN (
-			SELECT id FROM users WHERE firebase_uid IN (${ownerToken}, ${otherToken})
-		) AND email IS NULL`;
+		VALUES (${"AGENVA Platform " + adminToken}, ${`int-${adminToken}`}, true, 'active')
+		RETURNING id`;
+	const internalId = internalRows[0]?.id as string;
 
 	const adminUser = await sqlx`
 		INSERT INTO users (firebase_uid, name, email, business_id, role)
-		VALUES (${adminToken}, 'Admin', ${adminToken}@t.com, ${tenantId}, 'platform_admin')
+		VALUES (${adminToken}, 'Admin', ${`${adminToken}@t.com`}, ${internalId}, 'platform_admin')
 		RETURNING id`;
 
 	return {
@@ -117,8 +112,17 @@ function fx(): Fix {
 	return f;
 }
 
+function ymd(): string {
+	return new Date().toISOString().slice(0, 10).replaceAll("-", "");
+}
+
 beforeAll(async () => {
 	await sqlx`SELECT 1`;
+	// determinismo do protocolo: zera contagem do dia (senão runs anteriores
+	// deixam tickets com AAAAMMDD-NNNNN e o seq nunca começa em 1)
+	await sqlx`DELETE FROM support_ticket_messages WHERE ticket_id IN (
+		SELECT id FROM support_tickets WHERE protocol_number LIKE ${`${ymd()}-%`})`;
+	await sqlx`DELETE FROM support_tickets WHERE protocol_number LIKE ${`${ymd()}-%`}`;
 });
 afterEach(async () => {
 	f = null;
@@ -137,12 +141,25 @@ describe("POST /v1/tickets — assinante abre chamado", () => {
 		const res = await app.request("/v1/tickets", {
 			method: "POST",
 			headers: authedAs(fix.ownerToken),
-			body: JSON.stringify({ subject: "Dúvida de agendamento", body: "Não consigo ver horários livres." }),
+			body: JSON.stringify({
+				subject: "Dúvida de agendamento",
+				body: "Não consigo ver horários livres.",
+			}),
 		});
 		expect(res.status).toBe(201);
-		const json = (await res.json()) as { id: string; status: string; thread: unknown[] };
+		const json = (await res.json()) as {
+			id: string;
+			protocol: string;
+			status: string;
+			thread: unknown[];
+		};
 		expect(json.status).toBe("open");
 		expect(json.thread).toHaveLength(1);
+		// protocolo AAAAMMDD-NNNNN (SPEC v1.1.0)
+		expect(json.protocol).toMatch(/^\d{8}-\d{5}$/);
+		expect(json.protocol.slice(0, 8)).toBe(
+			new Date().toISOString().slice(0, 10).replaceAll("-", ""),
+		);
 		const thread = json.thread as { author_role: string; body: string }[];
 		expect(thread[0]?.author_role).toBe("subscriber");
 		expect(thread[0]?.body).toContain("Não consigo ver horários");
@@ -158,13 +175,16 @@ describe("POST /v1/tickets — assinante abre chamado", () => {
 		const bad1 = await app.request("/v1/tickets", {
 			method: "POST",
 			headers: authedAs(fix.ownerToken),
-			body: JSON.stringify({ subject: "ok", body: "abc" }),
+			body: JSON.stringify({ subject: "Assunto válido", body: "abc" }),
 		});
 		expect(bad1.status).toBe(400);
 		const bad2 = await app.request("/v1/tickets", {
 			method: "POST",
 			headers: authedAs(fix.ownerToken),
-			body: JSON.stringify({ subject: "a".repeat(141), body: "mensagem valida aqui" }),
+			body: JSON.stringify({
+				subject: "a".repeat(141),
+				body: "mensagem valida aqui",
+			}),
 		});
 		expect(bad2.status).toBe(400);
 		const bad3 = await app.request("/v1/tickets", {
@@ -175,13 +195,48 @@ describe("POST /v1/tickets — assinante abre chamado", () => {
 		expect(bad3.status).toBe(400);
 	});
 
+	it("protocolo AAAAMMDD-NNNNN sequencial e único do dia", async () => {
+		const fix = fx();
+		// protocolo malformado no banco (sem dígitos): seq cai para 0+1=1
+		await sqlx`
+			INSERT INTO support_tickets (protocol_number, business_id, subject, created_by_user_id)
+			VALUES (${`${ymd()}-`}, ${fix.otherTenantId}, 'Só p/ Máx', ${fix.otherUserId})`;
+		const first = await app.request("/v1/tickets", {
+			method: "POST",
+			headers: authedAs(fix.ownerToken),
+			body: JSON.stringify({ subject: "Protocolo 1", body: "mensagem válida" }),
+		});
+		expect(first.status).toBe(201);
+		const j1 = (await first.json()) as { protocol: string };
+		expect(j1.protocol).toMatch(new RegExp(`^${ymd()}-\\d{5}$`));
+		// segundo ticket: sequência do dia incrementa em 1
+		const second = await app.request("/v1/tickets", {
+			method: "POST",
+			headers: authedAs(fix.ownerToken),
+			body: JSON.stringify({ subject: "Protocolo 2", body: "mensagem válida" }),
+		});
+		const j2 = (await second.json()) as { protocol: string };
+		const seq1 = Number(j1.protocol.slice(9));
+		expect(j2.protocol).toBe(`${ymd()}-${String(seq1 + 1).padStart(5, "0")}`);
+		// protocolo íntegro no GET de detalhe
+		const detail = (await app.request("/v1/tickets", {
+			headers: authedAs(fix.ownerToken),
+		})) as Response;
+		const items = ((await detail.json()) as { items: { protocol: string }[] })
+			.items;
+		expect(items.some((t) => t.protocol === j2.protocol)).toBe(true);
+	});
+
 	it("rate limit: 6º ticket no mesmo dia → 429", async () => {
 		const fix = fx();
 		const create = () =>
 			app.request("/v1/tickets", {
 				method: "POST",
 				headers: authedAs(fix.ownerToken),
-				body: JSON.stringify({ subject: "Chamado X", body: "mensagem válida do teste" }),
+				body: JSON.stringify({
+					subject: "Chamado X",
+					body: "mensagem válida do teste",
+				}),
 			});
 		for (let i = 0; i < 5; i++) {
 			const r = await create();
@@ -197,14 +252,19 @@ describe("GET /v1/tickets — lista do próprio business", () => {
 		const fix = fx();
 		// ticket de outro business direto no banco (não via API)
 		await sqlx`
-			INSERT INTO support_tickets (business_id, subject, created_by_user_id)
-			VALUES (${fix.otherTenantId}, 'Segredo do outro', ${fix.otherUserId})`;
+			INSERT INTO support_tickets (protocol_number, business_id, subject, created_by_user_id)
+			VALUES (${"99991231-" + String(Date.now() % 100000).padStart(5, "0")}, ${fix.otherTenantId}, 'Segredo do outro', ${fix.otherUserId})`;
 		await app.request("/v1/tickets", {
 			method: "POST",
 			headers: authedAs(fix.ownerToken),
-			body: JSON.stringify({ subject: "Meu chamado", body: "mensagem válida de teste" }),
+			body: JSON.stringify({
+				subject: "Meu chamado",
+				body: "mensagem válida de teste",
+			}),
 		});
-		const res = await app.request("/v1/tickets", { headers: authedAs(fix.ownerToken) });
+		const res = await app.request("/v1/tickets", {
+			headers: authedAs(fix.ownerToken),
+		});
 		expect(res.status).toBe(200);
 		const json = (await res.json()) as { items: { subject: string }[] };
 		expect(json.items).toHaveLength(1);
@@ -218,14 +278,23 @@ describe("GET /v1/tickets/:id — thread", () => {
 		await app.request("/v1/tickets", {
 			method: "POST",
 			headers: authedAs(fix.ownerToken),
-			body: JSON.stringify({ subject: "Thread test", body: "mensagem válida de teste" }),
+			body: JSON.stringify({
+				subject: "Thread test",
+				body: "mensagem válida de teste",
+			}),
 		});
-		const list = await app.request("/v1/tickets", { headers: authedAs(fix.ownerToken) });
+		const list = await app.request("/v1/tickets", {
+			headers: authedAs(fix.ownerToken),
+		});
 		const json = (await list.json()) as { items: { id: string }[] };
 		const id = json.items[0]!.id;
-		const ok = await app.request(`/v1/tickets/${id}`, { headers: authedAs(fix.ownerToken) });
+		const ok = await app.request(`/v1/tickets/${id}`, {
+			headers: authedAs(fix.ownerToken),
+		});
 		expect(ok.status).toBe(200);
-		const seen = await app.request(`/v1/tickets/${id}`, { headers: authedAs(fix.otherToken) });
+		const seen = await app.request(`/v1/tickets/${id}`, {
+			headers: authedAs(fix.otherToken),
+		});
 		expect(seen.status).toBe(404);
 	});
 });
@@ -236,9 +305,14 @@ describe("POST /v1/tickets/:id/messages — reabre se resolved/closed", () => {
 		await app.request("/v1/tickets", {
 			method: "POST",
 			headers: authedAs(fix.ownerToken),
-			body: JSON.stringify({ subject: "Reaberta", body: "mensagem válida de teste" }),
+			body: JSON.stringify({
+				subject: "Reaberta",
+				body: "mensagem válida de teste",
+			}),
 		});
-		const list = await app.request("/v1/tickets", { headers: authedAs(fix.ownerToken) });
+		const list = await app.request("/v1/tickets", {
+			headers: authedAs(fix.ownerToken),
+		});
 		const json = (await list.json()) as { items: { id: string }[] };
 		const id = json.items[0]!.id;
 		// staff resolve
@@ -250,7 +324,9 @@ describe("POST /v1/tickets/:id/messages — reabre se resolved/closed", () => {
 		const res = await app.request(`/v1/tickets/${id}/messages`, {
 			method: "POST",
 			headers: authedAs(fix.ownerToken),
-			body: JSON.stringify({ body: "Ainda não funcionou, por favor verificar." }),
+			body: JSON.stringify({
+				body: "Ainda não funcionou, por favor verificar.",
+			}),
 		});
 		expect(res.status).toBe(201);
 		const after = (await app.request(`/v1/tickets/${id}`, {
@@ -260,14 +336,106 @@ describe("POST /v1/tickets/:id/messages — reabre se resolved/closed", () => {
 		expect(((await after.json()) as { status: string }).status).toBe("open");
 	});
 
+	it("assinante responde em open → 201, status continua open", async () => {
+		const fix = fx();
+		await app.request("/v1/tickets", {
+			method: "POST",
+			headers: authedAs(fix.ownerToken),
+			body: JSON.stringify({
+				subject: "Em aberto",
+				body: "mensagem válida de teste",
+			}),
+		});
+		const list = await app.request("/v1/tickets", {
+			headers: authedAs(fix.ownerToken),
+		});
+		const json = (await list.json()) as { items: { id: string }[] };
+		const id = json.items[0]!.id;
+		// resposta em ticket aberto: não há o que reabrir (branch else)
+		const res = await app.request(`/v1/tickets/${id}/messages`, {
+			method: "POST",
+			headers: authedAs(fix.ownerToken),
+			body: JSON.stringify({ body: "Complementando informações aqui." }),
+		});
+		expect(res.status).toBe(201);
+		const after = (await app.request(`/v1/tickets/${id}`, {
+			headers: authedAs(fix.ownerToken),
+		})) as Response;
+		expect(((await after.json()) as { status: string }).status).toBe("open");
+		// validação de body na resposta do assinante
+		const bad = await app.request(`/v1/tickets/${id}/messages`, {
+			method: "POST",
+			headers: authedAs(fix.ownerToken),
+			body: JSON.stringify({ body: "abc" }),
+		});
+		expect(bad.status).toBe(400);
+		// body não-JSON também rejeitado
+		const rawMsg = await app.request(`/v1/tickets/${id}/messages`, {
+			method: "POST",
+			headers: authedAs(fix.ownerToken),
+			body: "{{ inválido",
+		});
+		expect(rawMsg.status).toBe(400);
+		const raw = await app.request("/v1/tickets", {
+			method: "POST",
+			headers: authedAs(fix.ownerToken),
+			body: "não é json{{",
+		});
+		expect(raw.status).toBe(400); // JSON inválido → subject vazio
+		const noStr = await app.request("/v1/tickets", {
+			method: "POST",
+			headers: authedAs(fix.ownerToken),
+			body: JSON.stringify({ subject: 42, body: null }),
+		});
+		expect(noStr.status).toBe(400); // tipos não-string → 400
+	});
+
+	it("token válido sem usuário no banco → 404 em todas as rotas de assinante", async () => {
+		const fix = fx();
+		// uid não tem INSERT em users — resolveMe volta vazio
+		const ghost = `ghost-${fix.ownerToken}`;
+		const created = await app.request("/v1/tickets", {
+			method: "POST",
+			headers: authedAs(ghost),
+			body: JSON.stringify({
+				subject: "Assunto válido",
+				body: "mensagem válida",
+			}),
+		});
+		expect(created.status).toBe(404);
+		const listed = await app.request("/v1/tickets", {
+			headers: authedAs(ghost),
+		});
+		expect(listed.status).toBe(404);
+		const detail = await app.request(
+			`/v1/tickets/00000000-0000-0000-0000-000000000000`,
+			{ headers: authedAs(ghost) },
+		);
+		expect(detail.status).toBe(404);
+		const replied = await app.request(
+			`/v1/tickets/00000000-0000-0000-0000-000000000000/messages`,
+			{
+				method: "POST",
+				headers: authedAs(ghost),
+				body: JSON.stringify({ body: "mensagem válida" }),
+			},
+		);
+		expect(replied.status).toBe(404);
+	});
+
 	it("assinante não vê ticket de outro business (404)", async () => {
 		const fix = fx();
 		await app.request("/v1/tickets", {
 			method: "POST",
 			headers: authedAs(fix.ownerToken),
-			body: JSON.stringify({ subject: "Dono test", body: "mensagem válida de teste" }),
+			body: JSON.stringify({
+				subject: "Dono test",
+				body: "mensagem válida de teste",
+			}),
 		});
-		const list = await app.request("/v1/tickets", { headers: authedAs(fix.ownerToken) });
+		const list = await app.request("/v1/tickets", {
+			headers: authedAs(fix.ownerToken),
+		});
 		const json = (await list.json()) as { items: { id: string }[] };
 		const id = json.items[0]!.id;
 		const res = await app.request(`/v1/tickets/${id}/messages`, {
@@ -280,6 +448,35 @@ describe("POST /v1/tickets/:id/messages — reabre se resolved/closed", () => {
 });
 
 describe("GET /v1/admin/tickets — painel", () => {
+	it("valida query: q > 120 e status > 20 → 400; q busca por assunto", async () => {
+		const fix = fx();
+		await app.request("/v1/tickets", {
+			method: "POST",
+			headers: authedAs(fix.ownerToken),
+			body: JSON.stringify({
+				subject: "AssuntoBuscavel",
+				body: "mensagem válida",
+			}),
+		});
+		const longQ = await app.request(`/v1/admin/tickets?q=${"x".repeat(121)}`, {
+			headers: authedAs(fix.adminToken),
+		});
+		expect(longQ.status).toBe(400);
+		const longStatus = await app.request(
+			`/v1/admin/tickets?status=${"s".repeat(21)}`,
+			{ headers: authedAs(fix.adminToken) },
+		);
+		expect(longStatus.status).toBe(400);
+		// q que bate no ASSUNTO (não no nome do business) — branch do ilike(subject)
+		const bySubject = await app.request(
+			`/v1/admin/tickets?q=AssuntoBuscavel&status=open`,
+			{ headers: authedAs(fix.adminToken) },
+		);
+		expect(bySubject.status).toBe(200);
+		const j = (await bySubject.json()) as { total: number };
+		expect(j.total).toBe(1);
+	});
+
 	it("403 para usuário comum; lista com filtro por status", async () => {
 		const fix = fx();
 		const forbidden = await app.request("/v1/admin/tickets", {
@@ -290,23 +487,34 @@ describe("GET /v1/admin/tickets — painel", () => {
 		await app.request("/v1/tickets", {
 			method: "POST",
 			headers: authedAs(fix.ownerToken),
-			body: JSON.stringify({ subject: "Listar me", body: "mensagem válida de teste" }),
+			body: JSON.stringify({
+				subject: "Listar me",
+				body: "mensagem válida de teste",
+			}),
 		});
-		const res = await app.request("/v1/admin/tickets?status=open", {
-			headers: authedAs(fix.adminToken),
-		});
+		const res = await app.request(
+			`/v1/admin/tickets?status=open&q=${encodeURIComponent(`Studio Chamados ${fix.adminToken}`)}`,
+			{ headers: authedAs(fix.adminToken) },
+		);
 		expect(res.status).toBe(200);
 		const json = (await res.json()) as {
-			items: { business_name: string; subject: string; last_message: string }[];
+			items: {
+				protocol: string;
+				business_name: string;
+				subject: string;
+				last_message: string;
+			}[];
 			total: number;
 		};
 		expect(json.total).toBe(1);
-		expect(json.items[0]?.business_name).toBe("Studio Chamados");
+		expect(json.items[0]?.protocol).toMatch(/^\d{8}-\d{5}$/);
+		expect(json.items[0]?.business_name).toContain("Studio Chamados");
 		expect(json.items[0]?.last_message).toContain("mensagem válida de teste");
 
-		const none = await app.request("/v1/admin/tickets?status=closed", {
-			headers: authedAs(fix.adminToken),
-		});
+		const none = await app.request(
+			`/v1/admin/tickets?status=closed&q=${encodeURIComponent(`Studio Chamados ${fix.adminToken}`)}`,
+			{ headers: authedAs(fix.adminToken) },
+		);
 		expect(((await none.json()) as { total: number }).total).toBe(0);
 	});
 
@@ -320,9 +528,12 @@ describe("GET /v1/admin/tickets — painel", () => {
 			headers: authedAs(fix.adminToken),
 		});
 		expect(bad2.status).toBe(400);
-		const bad3 = await app.request(`/v1/admin/tickets?status=${"a".repeat(21)}`, {
-			headers: authedAs(fix.adminToken),
-		});
+		const bad3 = await app.request(
+			`/v1/admin/tickets?status=${"a".repeat(21)}`,
+			{
+				headers: authedAs(fix.adminToken),
+			},
+		);
 		expect(bad3.status).toBe(400);
 	});
 });
@@ -333,9 +544,14 @@ describe("PATCH /v1/admin/tickets/:id — transições", () => {
 		await app.request("/v1/tickets", {
 			method: "POST",
 			headers: authedAs(fix.ownerToken),
-			body: JSON.stringify({ subject: "Transicoes", body: "mensagem válida de teste" }),
+			body: JSON.stringify({
+				subject: "Transicoes",
+				body: "mensagem válida de teste",
+			}),
 		});
-		const list = await app.request("/v1/tickets", { headers: authedAs(fix.ownerToken) });
+		const list = await app.request("/v1/tickets", {
+			headers: authedAs(fix.ownerToken),
+		});
 		const json = (await list.json()) as { items: { id: string }[] };
 		const id = json.items[0]!.id;
 
@@ -365,9 +581,14 @@ describe("PATCH /v1/admin/tickets/:id — transições", () => {
 		await app.request("/v1/tickets", {
 			method: "POST",
 			headers: authedAs(fix.ownerToken),
-			body: JSON.stringify({ subject: "Invalid patch", body: "mensagem válida de teste" }),
+			body: JSON.stringify({
+				subject: "Invalid patch",
+				body: "mensagem válida de teste",
+			}),
 		});
-		const list = await app.request("/v1/tickets", { headers: authedAs(fix.ownerToken) });
+		const list = await app.request("/v1/tickets", {
+			headers: authedAs(fix.ownerToken),
+		});
 		const json = (await list.json()) as { items: { id: string }[] };
 		const res = await app.request(`/v1/admin/tickets/${json.items[0]!.id}`, {
 			method: "PATCH",
@@ -379,12 +600,93 @@ describe("PATCH /v1/admin/tickets/:id — transições", () => {
 
 	it("404 para inexistente", async () => {
 		const fix = fx();
-		const res = await app.request(`/v1/admin/tickets/${"00000000-0000-4000-8000-000000000000"}`, {
-			method: "PATCH",
-			headers: authedAs(fix.adminToken),
-			body: JSON.stringify({ status: "open" }),
-		});
+		const res = await app.request(
+			`/v1/admin/tickets/${"00000000-0000-4000-8000-000000000000"}`,
+			{
+				method: "PATCH",
+				headers: authedAs(fix.adminToken),
+				body: JSON.stringify({ status: "open" }),
+			},
+		);
 		expect(res.status).toBe(404);
+	});
+
+	it("400/404 de UUID inválido e inexistente nas rotas admin de ticket", async () => {
+		const fix = fx();
+		// GET lista sem query (branch do q ausente)
+		const listNoQ = await app.request("/v1/admin/tickets", {
+			headers: authedAs(fix.adminToken),
+		});
+		expect(listNoQ.status).toBe(200);
+		// GET detalhe: UUID inválido → 400; válido inexistente → 404
+		expect(
+			(
+				await app.request(`/v1/admin/tickets/nao-uuid`, {
+					headers: authedAs(fix.adminToken),
+				})
+			).status,
+		).toBe(400);
+		expect(
+			(
+				await app.request(
+					`/v1/admin/tickets/00000000-0000-4000-8000-000000000000`,
+					{
+						headers: authedAs(fix.adminToken),
+					},
+				)
+			).status,
+		).toBe(404);
+		// PATCH UUID inválido → 400
+		expect(
+			(
+				await app.request(`/v1/admin/tickets/nao-uuid`, {
+					method: "PATCH",
+					headers: authedAs(fix.adminToken),
+					body: JSON.stringify({ status: "open" }),
+				})
+			).status,
+		).toBe(400);
+		// POST message UUID inválido → 400; inexistente → 404; body não-string → 400
+		expect(
+			(
+				await app.request(`/v1/admin/tickets/nao-uuid/messages`, {
+					method: "POST",
+					headers: authedAs(fix.adminToken),
+					body: JSON.stringify({ body: "mensagem válida" }),
+				})
+			).status,
+		).toBe(400);
+		expect(
+			(
+				await app.request(
+					`/v1/admin/tickets/00000000-0000-4000-8000-000000000000/messages`,
+					{
+						method: "POST",
+						headers: authedAs(fix.adminToken),
+						body: JSON.stringify({ body: "mensagem válida" }),
+					},
+				)
+			).status,
+		).toBe(404);
+		expect(
+			(
+				await app.request(`/v1/admin/tickets/nao-uuid2/messages`, {
+					method: "POST",
+					headers: authedAs(fix.adminToken),
+					body: JSON.stringify({ body: 42 }),
+				})
+			).status,
+		).toBe(400);
+		// PATCH com body não-JSON → status vazio → 400
+		expect(
+			(
+				await app.request(`/v1/admin/tickets/nao-uuid`, {
+					method: "PATCH",
+					headers: authedAs(fix.adminToken),
+					body: "{{ inválido",
+				})
+			).status,
+		).toBe(400);
 	});
 });
 
@@ -394,9 +696,14 @@ describe("POST /v1/admin/tickets/:id/messages — staff responde", () => {
 		await app.request("/v1/tickets", {
 			method: "POST",
 			headers: authedAs(fix.ownerToken),
-			body: JSON.stringify({ subject: "Responder", body: "mensagem válida de teste" }),
+			body: JSON.stringify({
+				subject: "Responder",
+				body: "mensagem válida de teste",
+			}),
 		});
-		const list = await app.request("/v1/tickets", { headers: authedAs(fix.ownerToken) });
+		const list = await app.request("/v1/tickets", {
+			headers: authedAs(fix.ownerToken),
+		});
 		const json = (await list.json()) as { items: { id: string }[] };
 		const id = json.items[0]!.id;
 
@@ -426,9 +733,14 @@ describe("POST /v1/admin/tickets/:id/messages — staff responde", () => {
 		await app.request("/v1/tickets", {
 			method: "POST",
 			headers: authedAs(fix.ownerToken),
-			body: JSON.stringify({ subject: "Fechado", body: "mensagem válida de teste" }),
+			body: JSON.stringify({
+				subject: "Fechado",
+				body: "mensagem válida de teste",
+			}),
 		});
-		const list = await app.request("/v1/tickets", { headers: authedAs(fix.ownerToken) });
+		const list = await app.request("/v1/tickets", {
+			headers: authedAs(fix.ownerToken),
+		});
 		const json = (await list.json()) as { items: { id: string }[] };
 		const id = json.items[0]!.id;
 		await app.request(`/v1/admin/tickets/${id}`, {
@@ -444,14 +756,69 @@ describe("POST /v1/admin/tickets/:id/messages — staff responde", () => {
 		expect(res.status).toBe(400);
 	});
 
+	it("staff responde em in_progress → 201 sem transição (else branch)", async () => {
+		const fix = fx();
+		await app.request("/v1/tickets", {
+			method: "POST",
+			headers: authedAs(fix.ownerToken),
+			body: JSON.stringify({
+				subject: "Em progresso",
+				body: "mensagem válida",
+			}),
+		});
+		const list = await app.request("/v1/tickets", {
+			headers: authedAs(fix.ownerToken),
+		});
+		const json = (await list.json()) as { items: { id: string }[] };
+		const id = json.items[0]!.id;
+		// body não-string em ticket válido → 400 (validação antes da transação)
+		const badBody = await app.request(`/v1/admin/tickets/${id}/messages`, {
+			method: "POST",
+			headers: authedAs(fix.adminToken),
+			body: JSON.stringify({ body: 42 }),
+		});
+		expect(badBody.status).toBe(400);
+		// body não-JSON em ticket válido → catch(() => null) → 400
+		const rawMsg = await app.request(`/v1/admin/tickets/${id}/messages`, {
+			method: "POST",
+			headers: authedAs(fix.adminToken),
+			body: "{{ inválido",
+		});
+		expect(rawMsg.status).toBe(400);
+		const rawPatch = await app.request(`/v1/admin/tickets/${id}`, {
+			method: "PATCH",
+			headers: authedAs(fix.adminToken),
+			body: "{{ inválido",
+		});
+		expect(rawPatch.status).toBe(400);
+		await app.request(`/v1/admin/tickets/${id}`, {
+			method: "PATCH",
+			headers: authedAs(fix.adminToken),
+			body: JSON.stringify({ status: "in_progress" }),
+		});
+		const res = await app.request(`/v1/admin/tickets/${id}/messages`, {
+			method: "POST",
+			headers: authedAs(fix.adminToken),
+			body: JSON.stringify({ body: "Segue o ajuste aplicado, confira." }),
+		});
+		expect(res.status).toBe(201);
+		const j = (await res.json()) as { status: string };
+		expect(j.status).toBe("in_progress");
+	});
+
 	it("staff responde em closed → 400 (transição explícita primeiro)", async () => {
 		const fix = fx();
 		await app.request("/v1/tickets", {
 			method: "POST",
 			headers: authedAs(fix.ownerToken),
-			body: JSON.stringify({ subject: "Staff closed", body: "mensagem válida de teste" }),
+			body: JSON.stringify({
+				subject: "Staff closed",
+				body: "mensagem válida de teste",
+			}),
 		});
-		const list = await app.request("/v1/tickets", { headers: authedAs(fix.ownerToken) });
+		const list = await app.request("/v1/tickets", {
+			headers: authedAs(fix.ownerToken),
+		});
 		const json = (await list.json()) as { items: { id: string }[] };
 		const id = json.items[0]!.id;
 		await app.request(`/v1/admin/tickets/${id}`, {
@@ -472,18 +839,23 @@ describe("POST /v1/admin/tickets/:id/messages — staff responde", () => {
 		await app.request("/v1/tickets", {
 			method: "POST",
 			headers: authedAs(fix.ownerToken),
-			body: JSON.stringify({ subject: "Validar msg", body: "mensagem válida de teste" }),
+			body: JSON.stringify({
+				subject: "Validar msg",
+				body: "mensagem válida de teste",
+			}),
 		});
-		const list = await app.request("/v1/tickets", { headers: authedAs(fix.ownerToken) });
+		const list = await app.request("/v1/tickets", {
+			headers: authedAs(fix.ownerToken),
+		});
 		const json = (await list.json()) as { items: { id: string }[] };
 		const id = json.items[0]!.id;
-		const short = await app.request(`/v1/tickets/${id}/messages`, {
+		const short = await app.request(`/v1/admin/tickets/${id}/messages`, {
 			method: "POST",
 			headers: authedAs(fix.adminToken),
 			body: JSON.stringify({ body: "abc" }),
 		});
 		expect(short.status).toBe(400);
-		const long = await app.request(`/v1/tickets/${id}/messages`, {
+		const long = await app.request(`/v1/admin/tickets/${id}/messages`, {
 			method: "POST",
 			headers: authedAs(fix.adminToken),
 			body: JSON.stringify({ body: "a".repeat(2001) }),
