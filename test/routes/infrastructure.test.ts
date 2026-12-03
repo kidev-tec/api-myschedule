@@ -597,4 +597,78 @@ describe("POST /v1/internal/appointment-reminders (F2)", () => {
 			delete process.env.INTERNAL_KEY;
 		}
 	});
+
+	it("chamadas simultâneas → um único lembrete por agendamento", async () => {
+		process.env.INTERNAL_KEY = "test-secret";
+		try {
+			const h = authed(uid());
+			await syncUser(h);
+			const { id: bizId } = await me(h);
+			const svc = await app.request("/v1/services", {
+				method: "POST",
+				headers: { "content-type": "application/json", ...h },
+				body: JSON.stringify({
+					name: "Corte Simultâneo",
+					duration_min: 30,
+					price_cents: 5000,
+				}),
+			});
+			const svcBody = (await svc.json()) as { id: string };
+			const cli = await sql`
+				INSERT INTO clients (business_id, name, phone_e164) VALUES (${bizId}, 'Cli Simultâneo', '+5511988886666') RETURNING id`;
+			const cliId = (cli[0] as { id: string }).id;
+			const uidValue = h.Authorization.slice("Bearer ".length);
+			const appt = await sql`
+				INSERT INTO appointments (business_id, client_id, service_id, user_id, starts_at, ends_at, status)
+				VALUES (${bizId}, ${cliId}, ${svcBody.id}, (SELECT id FROM users WHERE firebase_uid = ${uidValue}),
+					now() + interval '5 hours', now() + interval '5 hours 30 minutes', 'confirmed')
+				RETURNING id`;
+			const apptId = (appt[0] as { id: string }).id;
+			await app.request("/v1/devices", {
+				method: "POST",
+				headers: { "content-type": "application/json", ...h },
+				body: JSON.stringify({
+					fcmToken: `fcm-sim-${apptId}`,
+					platform: "android",
+				}),
+			});
+			sendMock.mockClear();
+			const call = () =>
+				app.request("/v1/internal/appointment-reminders", {
+					method: "POST",
+					headers: { "x-internal-key": "test-secret" },
+				});
+			// Trava a linha até as 3 chamadas pararem no UPDATE: garante que todas
+			// leram o agendamento como "sem lembrete" antes de alguma marcar.
+			let pending: ReturnType<typeof call>[] = [];
+			await sql.begin(async (tx) => {
+				await tx`SELECT id FROM appointments WHERE id = ${apptId} FOR UPDATE`;
+				pending = [call(), call(), call()] as typeof pending;
+				await vi.waitFor(
+					async () => {
+						const waiting = await sql`
+							SELECT pid FROM pg_stat_activity
+							WHERE datname = current_database()
+								AND wait_event_type = 'Lock'
+								AND query ILIKE 'update "appointments"%'`;
+						expect(waiting).toHaveLength(3);
+					},
+					{ timeout: 4000, interval: 50 },
+				);
+			});
+			const responses = await Promise.all(pending);
+			expect(responses.map((r) => r.status)).toEqual([200, 200, 200]);
+
+			const pushes = sendMock.mock.calls.filter(
+				(c) => c[0].token === `fcm-sim-${apptId}`,
+			);
+			expect(pushes).toHaveLength(1);
+			const saved = await sql`
+				SELECT id FROM notifications
+				WHERE type = 'reminder' AND data->>'appointment_id' = ${apptId}`;
+			expect(saved).toHaveLength(1);
+		} finally {
+			delete process.env.INTERNAL_KEY;
+		}
+	});
 });
