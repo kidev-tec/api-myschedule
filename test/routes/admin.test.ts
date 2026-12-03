@@ -203,12 +203,17 @@ describe("GET /v1/admin/tenants", () => {
 			headers: authedAs(fix.adminToken),
 		});
 		const json = (await res.json()) as {
-			items: { id: string; owner_email: string | null }[];
+			items: {
+				id: string;
+				owner_email: string | null;
+				owner_name: string | null;
+			}[];
 		};
 		const ids = json.items.map((i) => i.id);
 		expect(ids).not.toContain(fix.internalId);
 		const listed = json.items.find((i) => i.id === fix.tenantId);
 		expect(listed?.owner_email).toBe(`${fix.ownerToken}@t.com`);
+		expect(listed?.owner_name).toBe("Owner");
 	});
 
 	it("paginação: page/page_size e total; inválidos → 400", async () => {
@@ -333,10 +338,12 @@ describe("GET /v1/admin/tenants/:id", () => {
 		const json = (await ok.json()) as {
 			id: string;
 			owner_email: string;
+			owner_name: string | null;
 			suspended_at: string | null;
 		};
 		expect(json.id).toBe(fix.tenantId);
 		expect(json.owner_email).toBe(`${fix.ownerToken}@t.com`);
+		expect(json.owner_name).toBe("Owner");
 		expect(json.suspended_at).toBeNull();
 
 		const missing = await app.request(
