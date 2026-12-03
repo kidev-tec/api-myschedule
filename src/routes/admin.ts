@@ -22,10 +22,13 @@ import {
 	businesses,
 	professionalLinks,
 	subscriptions,
+	supportTicketMessages,
+	supportTickets,
 	users,
 } from "../db/schema.js";
 import { clientIp, type PlatformAdmin } from "../middleware/admin-guard.js";
 import type { AppEnv } from "../types.js";
+import { BODY_MAX, BODY_MIN } from "./tickets.js";
 
 const UUID_RE =
 	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -39,6 +42,26 @@ export const TENANT_STATUSES = [
 	"canceled",
 ] as const;
 export type TenantStatusFilter = (typeof TENANT_STATUSES)[number];
+
+/** Status possíveis de chamado (SPEC-tickets-mvp RF-01). */
+export const TICKET_STATUSES = [
+	"open",
+	"in_progress",
+	"resolved",
+	"closed",
+] as const;
+
+/**
+ * QA F1: transições válidas de PATCH (SPEC RF-03) — cadeia linear com
+ * reabertura resolved→open e closed→open pelo administrador.
+ */
+const VALID_TRANSITIONS = new Set([
+	"open→in_progress",
+	"in_progress→resolved",
+	"resolved→closed",
+	"resolved→open",
+	"closed→open",
+]);
 
 /** Insere linha de auditoria dentro da transação da mutação. Falha aborta. */
 export async function appendAdminAudit(
@@ -66,7 +89,7 @@ function parsePagination(c: {
 	req: { query: (k: string) => string | undefined };
 }): { page: number; pageSize: number } | null {
 	const pageRaw = c.req.query("page") ?? "1";
-	const sizeRaw = c.req.query("page_size") ?? "25";
+	const sizeRaw = c.req.query("page_size") ?? "20";
 	const page = Number(pageRaw);
 	const pageSize = Number(sizeRaw);
 	if (!Number.isInteger(page) || page < 1) return null;
@@ -630,6 +653,225 @@ export function adminRoutes(databaseUrl: string) {
 			page_size: pg.pageSize,
 			total,
 		});
+	});
+
+	// GET /tickets — painel de chamados (SPEC-tickets-mvp RF-03).
+	routes.get("/tickets", async (c) => {
+		const pg = parsePagination(c);
+		if (!pg)
+			return c.json({ error: "Parâmetros de paginação inválidos." }, 400);
+		const q = c.req.query("q")?.trim() ?? "";
+		if (q.length > 120) {
+			return c.json({ error: "Busca excede 120 caracteres." }, 400);
+		}
+		const status = c.req.query("status");
+		if (status !== undefined && status.length > 20) {
+			return c.json({ error: "status inválido." }, 400);
+		}
+
+		const conds = [];
+		if (q) {
+			conds.push(
+				or(
+					ilike(supportTickets.subject, `%${q}%`),
+					ilike(businesses.name, `%${q}%`),
+				)!,
+			);
+		}
+		if (status) conds.push(eq(supportTickets.status, status));
+		const where = conds.length ? and(...conds) : undefined;
+
+		const items = await db
+			.select({
+				id: supportTickets.id,
+				protocol: supportTickets.protocolNumber,
+				subject: supportTickets.subject,
+				status: supportTickets.status,
+				businessId: businesses.id,
+				businessName: businesses.name,
+				createdAt: supportTickets.createdAt,
+				updatedAt: supportTickets.updatedAt,
+				// última mensagem (thread resumo)
+				lastMessage: sql<string | null>`(
+					SELECT body FROM support_ticket_messages
+					WHERE ticket_id = ${supportTickets.id}
+					ORDER BY created_at DESC, id DESC LIMIT 1
+				)`,
+			})
+			.from(supportTickets)
+			.innerJoin(businesses, eq(supportTickets.businessId, businesses.id))
+			.where(where)
+			.orderBy(desc(supportTickets.createdAt), desc(supportTickets.id))
+			.limit(pg.pageSize)
+			.offset((pg.page - 1) * pg.pageSize);
+
+		const totalRows = await db
+			.select({ count: sql<number>`count(*)::int` })
+			.from(supportTickets)
+			.innerJoin(businesses, eq(supportTickets.businessId, businesses.id))
+			.where(where);
+		const total = totalRows[0]!.count;
+
+		return c.json({
+			items: items.map((t) => ({
+				id: t.id,
+				protocol: t.protocol,
+				subject: t.subject,
+				status: t.status,
+				business_id: t.businessId,
+				business_name: t.businessName,
+				last_message: t.lastMessage,
+				created_at: t.createdAt.toISOString(),
+				updated_at: t.updatedAt.toISOString(),
+			})),
+			page: pg.page,
+			page_size: pg.pageSize,
+			total,
+		});
+	});
+
+	// GET /tickets/:id — thread completa
+	routes.get("/tickets/:id", async (c) => {
+		const id = c.req.param("id");
+		if (!UUID_RE.test(id)) return c.json({ error: "ID inválido." }, 400);
+		const rows = await db
+			.select({
+				ticket: supportTickets,
+				businessName: businesses.name,
+			})
+			.from(supportTickets)
+			.innerJoin(businesses, eq(supportTickets.businessId, businesses.id))
+			.where(eq(supportTickets.id, id))
+			.limit(1);
+		const row = rows[0];
+		if (!row) return c.json({ error: "Chamado não encontrado." }, 404);
+		const thread = await db
+			.select()
+			.from(supportTicketMessages)
+			.where(eq(supportTicketMessages.ticketId, id))
+			.orderBy(supportTicketMessages.createdAt, supportTicketMessages.id);
+		return c.json({
+			id: row.ticket.id,
+			protocol: row.ticket.protocolNumber,
+			subject: row.ticket.subject,
+			status: row.ticket.status,
+			business_id: row.ticket.businessId,
+			business_name: row.businessName,
+			created_at: row.ticket.createdAt.toISOString(),
+			updated_at: row.ticket.updatedAt.toISOString(),
+			thread: thread.map((m) => ({
+				id: m.id,
+				author_role: m.authorRole,
+				body: m.body,
+				created_at: m.createdAt.toISOString(),
+			})),
+		});
+	});
+
+	// PATCH /tickets/:id — transição de status + audit
+	routes.patch("/tickets/:id", async (c) => {
+		const id = c.req.param("id");
+		if (!UUID_RE.test(id)) return c.json({ error: "ID inválido." }, 400);
+		const body = (await c.req.json().catch(() => null)) as {
+			status?: unknown;
+		};
+		const status = typeof body?.status === "string" ? body.status : "";
+		if (!TICKET_STATUSES.includes(status as never)) {
+			return c.json({ error: "status inválido." }, 400);
+		}
+		const rows = await db
+			.select()
+			.from(supportTickets)
+			.where(eq(supportTickets.id, id))
+			.limit(1);
+		const ticket = rows[0];
+		if (!ticket) return c.json({ error: "Chamado não encontrado." }, 404);
+		if (!VALID_TRANSITIONS.has(`${ticket.status}→${status}`)) {
+			return c.json(
+				{
+					error: `Transição inválida: ${ticket.status} → ${status}. Cadeia: open → in_progress → resolved → closed (reabrir resolved ou closed → open).`,
+				},
+				400,
+			);
+		}
+
+		const admin = c.get("platformAdmin");
+		await db.transaction(async (tx) => {
+			await tx
+				.update(supportTickets)
+				.set({ status, updatedAt: new Date() })
+				.where(eq(supportTickets.id, id));
+			await appendAdminAudit(tx, {
+				whoUserId: admin.userId,
+				what: "ticket.status",
+				targetType: "support_ticket",
+				targetId: id,
+				metadata: { from: ticket.status, to: status },
+				ip: clientIp(c),
+			});
+		});
+		return c.json({ id, status });
+	});
+
+	// POST /tickets/:id/messages — resposta do staff (→ in_progress)
+	routes.post("/tickets/:id/messages", async (c) => {
+		const id = c.req.param("id");
+		if (!UUID_RE.test(id)) return c.json({ error: "ID inválido." }, 400);
+		const rows = await db
+			.select()
+			.from(supportTickets)
+			.where(eq(supportTickets.id, id))
+			.limit(1);
+		const ticket = rows[0];
+		if (!ticket) return c.json({ error: "Chamado não encontrado." }, 404);
+		if (ticket.status === "resolved" || ticket.status === "closed") {
+			return c.json(
+				{ error: "Chamado encerrado. Reabra antes de responder." },
+				400,
+			);
+		}
+		const body = (await c.req.json().catch(() => null)) as { body?: unknown };
+		const text = typeof body?.body === "string" ? body.body.trim() : "";
+		if (text.length < BODY_MIN || text.length > BODY_MAX) {
+			return c.json(
+				{ error: "Mensagem deve ter entre 5 e 2000 caracteres." },
+				400,
+			);
+		}
+
+		const admin = c.get("platformAdmin");
+		const reopen = ticket.status === "open";
+		await db.transaction(async (tx) => {
+			await tx.insert(supportTicketMessages).values({
+				ticketId: id,
+				authorRole: "staff",
+				authorUserId: null,
+				body: text,
+			});
+			if (reopen) {
+				await tx
+					.update(supportTickets)
+					.set({ status: "in_progress", updatedAt: new Date() })
+					.where(eq(supportTickets.id, id));
+				await appendAdminAudit(tx, {
+					whoUserId: admin.userId,
+					what: "ticket.status",
+					targetType: "support_ticket",
+					targetId: id,
+					metadata: { from: "open", to: "in_progress" },
+					ip: clientIp(c),
+				});
+			} else {
+				await tx
+					.update(supportTickets)
+					.set({ updatedAt: new Date() })
+					.where(eq(supportTickets.id, id));
+			}
+		});
+		return c.json(
+			{ ok: true, status: reopen ? "in_progress" : ticket.status },
+			201,
+		);
 	});
 
 	return routes;

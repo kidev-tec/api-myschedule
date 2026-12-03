@@ -577,10 +577,13 @@ describe("GET /v1/admin/audit-log", () => {
 		f = await fixture();
 		const fix = await fx();
 		await seedLog(fix.tenantId, "tenant.suspended", 10);
+		await seedLog(fix.tenantId, "tenant.reactivated", 7);
 		await seedLog(fix.tenantId, "tenant.reactivated", 5);
-		const res = await app.request("/v1/admin/audit-log?page_size=1", {
-			headers: authedAs(fix.adminToken),
-		});
+		// isola com filtro what= (audit é append-only; tickets insere ticket.*)
+		const res = await app.request(
+			`/v1/admin/audit-log?page_size=1&what=tenant.reactivated`,
+			{ headers: authedAs(fix.adminToken) },
+		);
 		expect(res.status).toBe(200);
 		const json = (await res.json()) as {
 			items: {
@@ -595,6 +598,18 @@ describe("GET /v1/admin/audit-log", () => {
 		expect(json.items.length).toBe(1);
 		expect(json.items[0]?.what).toBe("tenant.reactivated");
 		expect(json.items[0]?.who.email).toBe(`${fix.adminToken}@t.com`);
+	});
+
+	it("sem nenhum filtro: retorna lista global ordenada", async () => {
+		f = await fixture();
+		const fix = await fx();
+		await seedLog(fix.tenantId, "tenant.suspended");
+		const res = await app.request("/v1/admin/audit-log", {
+			headers: authedAs(fix.adminToken),
+		});
+		expect(res.status).toBe(200);
+		const json = (await res.json()) as { items: unknown[]; total: number };
+		expect(json.total).toBeGreaterThanOrEqual(1);
 	});
 
 	it("filtros tenant_id, who_user_id, what e período from/to", async () => {
