@@ -18,7 +18,7 @@ export function adminCors(corsOrigins = "") {
 		.filter((o) => o !== "" && o !== "*");
 	return cors({
 		origin: list.length > 0 ? list : DEFAULT_ORIGINS,
-		allowMethods: ["GET", "PATCH"],
+		allowMethods: ["GET", "POST", "PATCH"],
 		allowHeaders: ["Authorization", "Content-Type"],
 		maxAge: 600,
 	});

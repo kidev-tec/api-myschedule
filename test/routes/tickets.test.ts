@@ -18,7 +18,10 @@ import {
 
 const verifyMock = vi.hoisted(() => vi.fn());
 vi.mock("firebase-admin/auth", () => ({
-	getAuth: () => ({ verifyIdToken: verifyMock }),
+	getAuth: () => ({
+		verifyIdToken: verifyMock,
+		deleteUser: async () => undefined,
+	}),
 }));
 vi.mock("firebase-admin/app", () => ({
 	getApps: vi.fn(() => [{} as never]),
@@ -975,5 +978,52 @@ describe("fixes QA round 1 (F1, F2, F5, F7, F8)", () => {
 		expect(((await detail.json()) as { status: string }).status).toBe(
 			"in_progress",
 		);
+	});
+});
+
+describe("exclusão de conta com chamado aberto", () => {
+	it("apaga a conta, o chamado e as mensagens (inclusive do staff)", async () => {
+		const a = await fixture();
+		const created = await app.request("/v1/tickets", {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				...authedAs(a.ownerToken),
+			},
+			body: JSON.stringify({
+				subject: "Quero sair",
+				body: "Como excluo a conta?",
+			}),
+		});
+		expect(created.status).toBe(201);
+		const { id } = (await created.json()) as { id: string };
+		const reply = await app.request(`/v1/admin/tickets/${id}/messages`, {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				...authedAs(a.adminToken),
+			},
+			body: JSON.stringify({ body: "Use Configurações." }),
+		});
+		expect(reply.status).toBe(201);
+
+		const del = await app.request("/v1/auth/account", {
+			method: "DELETE",
+			headers: authedAs(a.ownerToken),
+		});
+		expect(del.status).toBe(200);
+		expect(
+			await sqlx`SELECT id FROM users WHERE id = ${a.ownerUserId}`,
+		).toHaveLength(0);
+		expect(
+			await sqlx`SELECT id FROM support_tickets WHERE id = ${id}`,
+		).toHaveLength(0);
+		expect(
+			await sqlx`SELECT id FROM support_ticket_messages WHERE ticket_id = ${id}`,
+		).toHaveLength(0);
+		// a auditoria é append-only: o registro da abertura continua
+		expect(
+			await sqlx`SELECT id FROM admin_audit_log WHERE target_id = ${id} AND what = 'ticket.create'`,
+		).toHaveLength(1);
 	});
 });
