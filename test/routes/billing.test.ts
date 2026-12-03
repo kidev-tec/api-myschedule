@@ -352,6 +352,33 @@ describe("POST /v1/billing/checkout", () => {
 		expect(days).toBeLessThanOrEqual(5);
 	});
 
+	it("CPF recusado pelo Asaas → 400 pedindo para conferir", async () => {
+		vi.stubEnv("ASAAS_API_KEY", "k");
+		const u = await createUser("Pro Teste Billing CpfRuim");
+		fetchMock.mockResolvedValueOnce(
+			json(
+				{
+					errors: [
+						{
+							code: "invalid_object",
+							description: "O CPF/CNPJ informado é inválido.",
+						},
+					],
+				},
+				400,
+			),
+		);
+		const res = await app.request("/v1/billing/checkout", {
+			method: "POST",
+			headers: { "content-type": "application/json", ...authed(u) },
+			body: JSON.stringify({ cpf_cnpj: "11111111111" }),
+		});
+		expect(res.status).toBe(400);
+		expect(await res.json()).toEqual({
+			error: "CPF inválido. Confira os números.",
+		});
+	});
+
 	it("503 quando o Asaas falha (sem vazar erro interno)", async () => {
 		vi.stubEnv("ASAAS_API_KEY", "k");
 		const u = await createUser("Pro Teste Billing Fail");
