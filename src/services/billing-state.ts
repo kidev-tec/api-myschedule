@@ -10,6 +10,7 @@ import type { Db } from "../db/connection.js";
 import { billingPayments, businesses } from "../db/schema.js";
 import { addMonths, brDate, endOfBrDay, type Plan } from "../domain/pricing.js";
 import { ANNUAL_REFERENCE, type AsaasPayment } from "./asaas.js";
+import { markPaid } from "./promo-links.js";
 
 export type BillingOutcome = "paid" | "overdue" | "refunded";
 export type BillingResult =
@@ -92,6 +93,13 @@ async function onPaid(
 	const paidUntil = alreadyCounted
 		? biz.paidUntil
 		: paidUntilFor(biz, plan, dueDate);
+	// só a cobrança que veio do link conta como uso dele
+	if (
+		biz.promoLinkId &&
+		(ref === biz.annualRef || ref === biz.asaasSubscriptionId)
+	) {
+		await markPaid(tx, biz.promoLinkId, biz.id);
+	}
 	// conta cancelada/em aberto de outra cobrança: pagar sempre regulariza
 	await tx
 		.update(businesses)

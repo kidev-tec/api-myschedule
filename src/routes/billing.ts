@@ -3,6 +3,7 @@
  *
  * - GET  /plans                 preços e promoção do painel (público)
  * - GET  /billing/subscription  plano, validade e últimos pagamentos
+ * - GET  /billing/promo-links/:code  plano e preço de um link de promoção
  * - POST /billing/checkout      cria (ou reabre) a cobrança no Asaas
  * - POST /billing/cancel        para a cobrança mensal
  *
@@ -16,7 +17,8 @@ import { cors } from "hono/cors";
 import { type Db, getDb } from "../db/connection.js";
 import { billingPayments, businesses, users } from "../db/schema.js";
 import { effectiveStatus, GRACE_DAYS } from "../domain/access.js";
-import { brDate, type Plan } from "../domain/pricing.js";
+import { brDate, installmentOptions, type Plan } from "../domain/pricing.js";
+import type { PromoLink } from "../domain/promo-link.js";
 import {
 	type AsaasConfig,
 	cancelSubscription,
@@ -30,7 +32,12 @@ import {
 	updateCustomerCpf,
 } from "../services/asaas.js";
 import { paidMonths } from "../services/billing-state.js";
-import { loadPlans } from "../services/plans.js";
+import { loadPlans, loadSettings } from "../services/plans.js";
+import {
+	markCheckout,
+	markOpened,
+	usablePromo,
+} from "../services/promo-links.js";
 import type { AppEnv } from "../types.js";
 
 type Biz = typeof businesses.$inferSelect;
@@ -96,7 +103,49 @@ type Wanted = {
 	chargeCents: number;
 	/** O valor que a pessoa viu na tela não é mais o atual. */
 	priceChanged: boolean;
+	regularCents: number;
+	cycles: number | null;
+	/** Link de promoção usado; null = compra comum. */
+	promoLinkId: string | null;
 };
+
+type Offer = {
+	plan: Plan;
+	priceCents: number;
+	regularCents: number;
+	cycles: number | null;
+	installments: ReturnType<typeof installmentOptions>;
+};
+
+/** O que o link oferece: o plano e o preço são dele, não os do painel geral. */
+async function promoOffer(db: Db, link: PromoLink): Promise<Offer> {
+	const settings = await loadSettings(db);
+	const annual = link.plan === "annual";
+	return {
+		plan: link.plan,
+		priceCents: link.priceCents,
+		regularCents: annual ? settings.annualCents : settings.monthlyCents,
+		cycles: annual ? null : link.monthlyCycles,
+		installments:
+			annual && link.allowInstallments
+				? installmentOptions(link.priceCents, settings.installmentRates)
+				: [],
+	};
+}
+
+async function generalOffer(db: Db, plan: Plan): Promise<Offer> {
+	const plans = await loadPlans(db);
+	return {
+		plan,
+		priceCents: plans[plan].price_cents,
+		regularCents: plans[plan].regular_cents,
+		cycles:
+			plan === "monthly" && plans.promotion?.monthly
+				? plans.promotion.monthly_cycles
+				: null,
+		installments: plan === "annual" ? plans.annual.installments : [],
+	};
+}
 
 /**
  * Voltou sem ter pago: reabre a cobrança igual à pedida. Se mudou de plano,
@@ -108,16 +157,31 @@ async function resolvePending(
 	biz: Biz,
 	want: Wanted,
 ): Promise<{ invoiceUrl: string } | "processing" | "price_changed" | null> {
+	// cobrança de um link não é reaberta numa compra comum (e vice-versa)
+	const sameOrigin = biz.promoLinkId === want.promoLinkId;
 	if (biz.asaasSubscriptionId) {
 		const state = await getSubscriptionState(config, biz.asaasSubscriptionId);
 		if (state.kind === "processing") return "processing";
 		if (state.kind === "payable") {
+			const samePrice =
+				state.valueCents === undefined || state.valueCents === want.chargeCents;
+			const subscriber = (await paidMonths(db, biz)) > 0;
 			const sameCharge =
-				state.valueCents === undefined ||
-				state.valueCents === want.chargeCents ||
-				// já é assinante: o preço contratado não muda
-				(await paidMonths(db, biz)) > 0;
+				(samePrice && sameOrigin) ||
+				// já é assinante: o preço contratado não muda (a não ser por link)
+				(want.promoLinkId === null && subscriber);
 			if (want.plan === "monthly" && sameCharge) {
+				// ainda não pagou: valem as condições que a tela mostra agora
+				if (!subscriber) {
+					await db
+						.update(businesses)
+						.set({
+							planPriceCents: want.chargeCents,
+							planRegularCents: want.regularCents,
+							promoCycles: want.cycles,
+						})
+						.where(eq(businesses.id, biz.id));
+				}
 				return { invoiceUrl: state.invoiceUrl };
 			}
 			// só apaga a cobrança antiga depois de a pessoa aceitar o preço novo
@@ -135,6 +199,7 @@ async function resolvePending(
 		if (state.kind === "payable") {
 			if (
 				want.plan === "annual" &&
+				sameOrigin &&
 				biz.annualInstallments === want.installments &&
 				state.valueCents === want.chargeCents
 			) {
@@ -221,6 +286,30 @@ export function billingRoutes(databaseUrl: string) {
 		});
 	});
 
+	routes.get("/billing/promo-links/:code", async (c) => {
+		const { biz, me } = await loadOwner(db, c.get("authUser").uid);
+		if (!biz) return c.json({ error: "Usuário não encontrado" }, 404);
+		const promo = await usablePromo(
+			db,
+			c.req.param("code"),
+			biz,
+			(me as { email: string }).email,
+		);
+		if ("error" in promo) return c.json({ error: promo.error }, promo.status);
+		await markOpened(db, promo.link.id, biz.id);
+		const offer = await promoOffer(db, promo.link);
+		return c.json({
+			code: promo.link.code,
+			message: promo.link.message,
+			plan: offer.plan,
+			price_cents: offer.priceCents,
+			regular_cents: offer.regularCents,
+			monthly_cycles: offer.cycles,
+			installments: offer.installments,
+			ends_at: promo.link.endsAt?.toISOString() ?? null,
+		});
+	});
+
 	routes.post("/billing/cancel", async (c) => {
 		const { biz } = await loadOwner(db, c.get("authUser").uid);
 		if (!biz) return c.json({ error: "Usuário não encontrado" }, 404);
@@ -273,6 +362,7 @@ export function billingRoutes(databaseUrl: string) {
 			plan?: unknown;
 			installments?: unknown;
 			expected_cents?: unknown;
+			promo_code?: unknown;
 		} | null;
 		// Asaas sandbox exige CPF/CNPJ do pagador (descoberta Fase D 20/09:
 		// sem isso a subscription é rejeitada com invalid_object)
@@ -287,8 +377,25 @@ export function billingRoutes(databaseUrl: string) {
 			);
 		}
 
-		// app antigo não manda plano: continua no mensal
-		const plan = body?.plan ?? "monthly";
+		const { biz, me } = await loadOwner(db, c.get("authUser").uid);
+		if (!biz) return c.json({ error: "Usuário não encontrado" }, 404);
+
+		let link: PromoLink | null = null;
+		if (typeof body?.promo_code === "string") {
+			const promo = await usablePromo(
+				db,
+				body.promo_code,
+				biz,
+				(me as { email: string }).email,
+			);
+			if ("error" in promo) {
+				return c.json({ error: promo.error }, promo.status);
+			}
+			link = promo.link;
+		}
+
+		// o link dita o plano; app antigo não manda plano: continua no mensal
+		const plan = link?.plan ?? body?.plan ?? "monthly";
 		const installments = body?.installments ?? 1;
 		if (
 			(plan !== "monthly" && plan !== "annual") ||
@@ -297,32 +404,30 @@ export function billingRoutes(databaseUrl: string) {
 		) {
 			return c.json({ error: "Escolha um plano válido" }, 400);
 		}
-
-		const { biz, me } = await loadOwner(db, c.get("authUser").uid);
-		if (!biz) return c.json({ error: "Usuário não encontrado" }, 404);
-
 		if (nothingToPay(biz)) {
 			return c.json({ error: "Você já tem uma assinatura ativa" }, 409);
 		}
 
-		const plans = await loadPlans(db);
-		const option = plans.annual.installments.find(
-			(i) => i.count === installments,
-		);
+		const offer = link
+			? await promoOffer(db, link)
+			: await generalOffer(db, plan);
+		const option = offer.installments.find((i) => i.count === installments);
 		if (installments !== 1 && !option) {
 			return c.json(
 				{ error: "Esse parcelamento não está disponível. Escolha outro." },
 				400,
 			);
 		}
-		const { price_cents, regular_cents } = plans[plan];
-		const totalCents = option?.total_cents ?? price_cents;
+		const totalCents = option?.total_cents ?? offer.priceCents;
 
 		try {
 			const pending = await resolvePending(db, config, biz, {
 				plan,
 				installments,
-				chargeCents: option?.installment_cents ?? price_cents,
+				promoLinkId: link?.id ?? null,
+				regularCents: offer.regularCents,
+				cycles: offer.cycles,
+				chargeCents: option?.installment_cents ?? offer.priceCents,
 				priceChanged:
 					body?.expected_cents !== undefined &&
 					body.expected_cents !== totalCents,
@@ -366,14 +471,14 @@ export function billingRoutes(databaseUrl: string) {
 					),
 				),
 			);
-			const promo = plans.promotion;
 			const contract = {
 				asaasCustomerId: customerId,
 				planPriceCents: totalCents,
-				planRegularCents: regular_cents,
-				promoCycles:
-					plan === "monthly" && promo?.monthly ? promo.monthly_cycles : null,
+				planRegularCents: offer.regularCents,
+				promoCycles: offer.cycles,
+				promoLinkId: link?.id ?? null,
 			};
+			if (link) await markCheckout(db, link.id, biz.id);
 
 			if (plan === "annual") {
 				// à vista/parcelado é cobrado já; o ano soma ao que ainda resta

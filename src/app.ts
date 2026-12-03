@@ -14,6 +14,7 @@ import { firebaseAuthMiddleware } from "./middleware/auth.js";
 import { requireWritableFactory } from "./middleware/paywall.js";
 import { adminRoutes } from "./routes/admin.js";
 import { adminBillingRoutes } from "./routes/admin-billing.js";
+import { adminPromoLinkRoutes } from "./routes/admin-promo-links.js";
 import { appointmentRoutes } from "./routes/appointments.js";
 import { asaasSubaccountWebhookRoutes } from "./routes/asaas-subaccount-webhook.js";
 import { asaasWebhookRoutes } from "./routes/asaas-webhook.js";
@@ -91,6 +92,7 @@ export function createApp(opts: {
 	app.use("/v1/admin/*", (c, next) => requirePlatformAdmin(c as never, next));
 	app.route("/v1/admin", adminRoutes(opts.databaseUrl));
 	app.route("/v1/admin", adminBillingRoutes(opts.databaseUrl));
+	app.route("/v1/admin", adminPromoLinkRoutes(opts.databaseUrl));
 
 	// Suspensão (SPEC-admin decisões #5): toda /v1/* autenticada não-admin
 	// verifica businesses.suspended_at. Usuário sem espelho no Postgres passa

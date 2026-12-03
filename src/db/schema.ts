@@ -118,6 +118,8 @@ export const businesses = pgTable("businesses", {
 	// cobrança/parcelamento do plano anual no Asaas
 	annualRef: varchar("annual_ref", { length: 64 }),
 	annualInstallments: integer("annual_installments"),
+	// 0041: link de promoção que originou a cobrança atual
+	promoLinkId: uuid("promo_link_id"),
 	// Endereço (F1, migration 0013): onde o atendimento acontece — mostrado
 	// na página pública de booking. Campos separados pra futura integração
 	// com mapas/rota. Todos opcionais (business online/externo não tem).
@@ -804,4 +806,46 @@ export const billingNotices = pgTable(
 		sentAt: timestamp("sent_at", { withTimezone: true }).notNull().defaultNow(),
 	},
 	(t) => [primaryKey({ columns: [t.businessId, t.paidUntil, t.step] })],
+);
+
+/** 0041: link de promoção avulsa, com plano e preço próprios. */
+export const promoLinks = pgTable("promo_links", {
+	id: uuid("id").defaultRandom().primaryKey(),
+	code: varchar("code", { length: 12 }).notNull().unique(),
+	name: varchar("name", { length: 80 }).notNull(),
+	message: varchar("message", { length: 120 }).notNull(),
+	plan: varchar("plan", { length: 10 }).$type<"monthly" | "annual">().notNull(),
+	priceCents: integer("price_cents").notNull(),
+	monthlyCycles: integer("monthly_cycles"),
+	allowInstallments: boolean("allow_installments").notNull().default(false),
+	emails: jsonb("emails").$type<string[]>().notNull().default([]),
+	maxPaid: integer("max_paid"),
+	startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+	endsAt: timestamp("ends_at", { withTimezone: true }),
+	enabled: boolean("enabled").notNull().default(false),
+	createdAt: timestamp("created_at", { withTimezone: true })
+		.notNull()
+		.defaultNow(),
+	updatedAt: timestamp("updated_at", { withTimezone: true })
+		.notNull()
+		.defaultNow(),
+});
+
+/** 0041: cada conta que abriu o link, foi pagar e pagou. */
+export const promoLinkUses = pgTable(
+	"promo_link_uses",
+	{
+		linkId: uuid("link_id")
+			.notNull()
+			.references(() => promoLinks.id, { onDelete: "cascade" }),
+		businessId: uuid("business_id")
+			.notNull()
+			.references(() => businesses.id, { onDelete: "cascade" }),
+		openedAt: timestamp("opened_at", { withTimezone: true })
+			.notNull()
+			.defaultNow(),
+		checkoutAt: timestamp("checkout_at", { withTimezone: true }),
+		paidAt: timestamp("paid_at", { withTimezone: true }),
+	},
+	(t) => [primaryKey({ columns: [t.linkId, t.businessId] })],
 );

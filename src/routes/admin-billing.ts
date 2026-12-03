@@ -58,13 +58,13 @@ const settingsBody = z
 	.partial()
 	.strict();
 
-const text = (max: number, label: string) =>
+export const text = (max: number, label: string) =>
 	z
 		.string({ error: `Informe ${label}` })
 		.trim()
 		.min(1, `Informe ${label}`)
 		.max(max, `Use até ${max} letras em ${label}`);
-const when = z.iso.datetime({ offset: true, error: "Data inválida" });
+export const when = z.iso.datetime({ offset: true, error: "Data inválida" });
 
 const promotionBody = z
 	.object({
@@ -155,7 +155,7 @@ async function promotionProblem(
 		: null;
 }
 
-async function parseBody<T>(
+export async function parseBody<T>(
 	c: Context<AppEnv>,
 	schema: z.ZodType<T>,
 ): Promise<{ data: T } | { error: string }> {
