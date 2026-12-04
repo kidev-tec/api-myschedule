@@ -121,6 +121,7 @@ async function remainingAfterRefund(
 	plan: Plan,
 	ref: string,
 	paymentId: string | undefined,
+	dueDate: string | null | undefined,
 ): Promise<Date | null> {
 	const paid = await tx
 		.select()
@@ -143,10 +144,17 @@ async function remainingAfterRefund(
 	}
 	// compra anual que continua paga: desfaz só o período desta
 	if (biz.paidUntil && others.some((p) => p.plan === "annual")) {
+		// mensalidade que vencia dentro do anual não tinha somado nenhum dia
+		const added =
+			plan === "annual" ||
+			!dueDate ||
+			endOfBrDay(addMonths(dueDate, 1)) >= biz.paidUntil;
 		const months = plan === "annual" ? -12 : -1;
 		remaining = later(
 			remaining,
-			endOfBrDay(addMonths(brDate(biz.paidUntil), months)),
+			added
+				? endOfBrDay(addMonths(brDate(biz.paidUntil), months))
+				: biz.paidUntil,
 		);
 	}
 	return remaining !== null && remaining > new Date() ? remaining : null;
@@ -242,7 +250,14 @@ export function applyPayment(
 								: // anual parcelado: o ano só é tirado na primeira devolução
 									plan === "annual" && (await wasRefunded(tx, biz.id, ref))
 									? biz.paidUntil
-									: await remainingAfterRefund(tx, biz, plan, ref, payment.id),
+									: await remainingAfterRefund(
+											tx,
+											biz,
+											plan,
+											ref,
+											payment.id,
+											payment.dueDate ?? before?.dueDate,
+										),
 					})
 					.where(eq(businesses.id, biz.id));
 			}
