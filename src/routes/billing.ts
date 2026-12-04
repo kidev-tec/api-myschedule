@@ -339,6 +339,8 @@ export function billingRoutes(databaseUrl: string) {
 			.set({
 				asaasSubscriptionId: null,
 				subscriptionStatus: next.subscriptionStatus,
+				// 0045: carimba a transição (churn — SPEC-metrics ADR-M4)
+				...(paying ? { subscriptionStatusChangedAt: new Date() } : {}),
 			})
 			.where(eq(businesses.id, biz.id));
 		return c.json({

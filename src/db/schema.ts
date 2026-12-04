@@ -87,6 +87,11 @@ export const businesses = pgTable("businesses", {
 		// 'pilot' = grupo legado marcado pela migration 0029
 		.default("incomplete"),
 	trialEndsAt: timestamp("trial_ends_at", { withTimezone: true }),
+	// 0045 (SPEC-metrics-dashboard ADR-M4): quando o subscription_status
+	// mudou pela última vez. NULL = transição desconhecida (pré-carimbo).
+	subscriptionStatusChangedAt: timestamp("subscription_status_changed_at", {
+		withTimezone: true,
+	}),
 	// RF-08: Google Calendar do business (refresh token OAuth, 1 prof/MVP)
 	gcalRefreshToken: text("gcal_refresh_token"),
 	gcalConnectedAt: timestamp("gcal_connected_at", { withTimezone: true }),
