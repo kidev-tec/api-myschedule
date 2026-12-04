@@ -50,7 +50,8 @@ async function account(
 	};
 	const [biz] = await sql`INSERT INTO businesses ${sql(row)} RETURNING id`;
 	const id = (biz as { id: string }).id;
-	const [u] = await sql`INSERT INTO users (business_id, firebase_uid, email, name)
+	const [u] =
+		await sql`INSERT INTO users (business_id, firebase_uid, email, name)
 		VALUES (${id}, ${token}, ${`${token}@t.com`}, ${userName}) RETURNING id`;
 	return { id, owner: (u as { id: string }).id };
 }
@@ -154,7 +155,8 @@ describe("trial D-3/D-1/D+1 (AC3)", () => {
 	});
 
 	it("business sem usuário → nada é enviado nem carimbado", async () => {
-		const [biz] = await sql`INSERT INTO businesses (name, slug, subscription_status, trial_ends_at)
+		const [biz] =
+			await sql`INSERT INTO businesses (name, slug, subscription_status, trial_ends_at)
 			VALUES (${`${RUN}-orphan`}, ${`${RUN}-orphan`}, 'pilot', ${day(3)}) RETURNING id`;
 		const body = await daily();
 		expect(body.retention).toMatchObject({ trial: 0 });
