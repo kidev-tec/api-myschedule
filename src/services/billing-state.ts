@@ -20,6 +20,9 @@ export type BillingResult =
 type Biz = typeof businesses.$inferSelect;
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 
+/** Situação de cobrança contestada no cartão (nome do Asaas). */
+export const DISPUTED = "CHARGEBACK_REQUESTED";
+
 const IGNORED: BillingResult = { kind: "ignored" };
 
 /** Quem nunca pagou não perde a degustação por cobrança vencida/cancelada. */
@@ -111,6 +114,35 @@ async function onPaid(
 		.where(eq(businesses.id, biz.id));
 }
 
+/** O que continua pago (ou em teste) depois de devolver a compra atual. */
+async function remainingAfterRefund(
+	tx: Tx,
+	biz: Biz,
+	plan: Plan,
+	ref: string,
+	paymentId: string | undefined,
+): Promise<Date | null> {
+	const paid = await tx
+		.select()
+		.from(billingPayments)
+		.where(
+			and(
+				eq(billingPayments.businessId, biz.id),
+				eq(billingPayments.status, "paid"),
+			),
+		);
+	const hasOther = paid.some((p) =>
+		plan === "annual" ? p.ref !== ref : p.asaasPaymentId !== paymentId,
+	);
+	let remaining = biz.trialEndsAt;
+	if (hasOther && biz.paidUntil) {
+		// desfaz só o período que esta compra somou
+		const months = plan === "annual" ? -12 : -1;
+		remaining = endOfBrDay(addMonths(brDate(biz.paidUntil), months));
+	}
+	return remaining !== null && remaining > new Date() ? remaining : null;
+}
+
 /** Pagamento, vencimento ou devolução de uma cobrança. */
 export function applyPayment(
 	db: Db,
@@ -192,7 +224,14 @@ export function applyPayment(
 				status = "canceled";
 				await tx
 					.update(businesses)
-					.set({ subscriptionStatus: status, paidUntil: null })
+					.set({
+						subscriptionStatus: status,
+						// contestação bloqueia na hora; devolução só tira o que foi devolvido
+						paidUntil:
+							payment.status === DISPUTED
+								? null
+								: await remainingAfterRefund(tx, biz, plan, ref, payment.id),
+					})
 					.where(eq(businesses.id, biz.id));
 			}
 		}
