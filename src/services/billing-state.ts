@@ -131,14 +131,23 @@ async function remainingAfterRefund(
 				eq(billingPayments.status, "paid"),
 			),
 		);
-	const hasOther = paid.some((p) =>
+	const others = paid.filter((p) =>
 		plan === "annual" ? p.ref !== ref : p.asaasPaymentId !== paymentId,
 	);
 	let remaining = biz.trialEndsAt;
-	if (hasOther && biz.paidUntil) {
-		// desfaz só o período que esta compra somou
+	// mensalidade que continua paga vale até um mês depois do vencimento dela
+	for (const p of others) {
+		if (p.plan === "monthly" && p.dueDate) {
+			remaining = later(remaining, endOfBrDay(addMonths(p.dueDate, 1)));
+		}
+	}
+	// compra anual que continua paga: desfaz só o período desta
+	if (biz.paidUntil && others.some((p) => p.plan === "annual")) {
 		const months = plan === "annual" ? -12 : -1;
-		remaining = endOfBrDay(addMonths(brDate(biz.paidUntil), months));
+		remaining = later(
+			remaining,
+			endOfBrDay(addMonths(brDate(biz.paidUntil), months)),
+		);
 	}
 	return remaining !== null && remaining > new Date() ? remaining : null;
 }
@@ -230,7 +239,10 @@ export function applyPayment(
 						paidUntil:
 							payment.status === DISPUTED
 								? null
-								: await remainingAfterRefund(tx, biz, plan, ref, payment.id),
+								: // anual parcelado: o ano só é tirado na primeira devolução
+									plan === "annual" && (await wasRefunded(tx, biz.id, ref))
+									? biz.paidUntil
+									: await remainingAfterRefund(tx, biz, plan, ref, payment.id),
 					})
 					.where(eq(businesses.id, biz.id));
 			}

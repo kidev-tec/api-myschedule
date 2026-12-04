@@ -972,6 +972,71 @@ describe("pagamentos (aviso do Asaas)", () => {
 		expect(brDay(row.paid_until)).toBe(brDay(until));
 	});
 
+	it("anual parcelado devolvido parcela a parcela tira o ano uma vez só", async () => {
+		const until = day(20);
+		const a = await account({
+			subscription_status: "active",
+			plan: "annual",
+			paid_until: until,
+		});
+		await sql`INSERT INTO billing_payments (asaas_payment_id, business_id, plan, ref, status, due_date)
+			VALUES (${`${a.token}-v`}, ${a.id}, 'annual', ${`${a.token}-v`}, 'paid', '2026-01-01')`;
+		const parcel = (i: number) => ({
+			id: `${a.token}-${i}`,
+			customer: a.customer,
+			installment: `${a.token}-ins`,
+			dueDate: "2027-01-01",
+		});
+		await pay("PAYMENT_CONFIRMED", parcel(1));
+		await pay("PAYMENT_CONFIRMED", parcel(2));
+		await pay("PAYMENT_REFUNDED", parcel(1));
+		await pay("PAYMENT_REFUNDED", parcel(2));
+		expect(brDay((await bizRow(a.id)).paid_until)).toBe(brDay(until));
+	});
+
+	it("devolver a mensalidade de fim de mês volta ao dia pago antes", async () => {
+		const a = await account({ asaas_subscription_id: "sub_1" });
+		await pay(
+			"PAYMENT_CONFIRMED",
+			monthly(a.customer, `${a.token}-1`, "2026-12-31"),
+		);
+		const next = monthly(a.customer, `${a.token}-2`, "2027-01-31");
+		await pay("PAYMENT_CONFIRMED", next);
+		expect(brDay((await bizRow(a.id)).paid_until)).toBe("2027-02-28");
+		await pay("PAYMENT_REFUNDED", next);
+		expect(brDay((await bizRow(a.id)).paid_until)).toBe("2027-01-31");
+	});
+
+	it("devolver a mensalidade de quem também tem anual tira só um mês", async () => {
+		const a = await account({
+			subscription_status: "active",
+			asaas_subscription_id: "sub_1",
+			paid_until: day(60),
+		});
+		await sql`INSERT INTO billing_payments (asaas_payment_id, business_id, plan, ref, status, due_date)
+			VALUES (${`${a.token}-v`}, ${a.id}, 'annual', ${`${a.token}-v`}, 'paid', '2026-11-01')`;
+		const p = monthly(a.customer, `${a.token}-1`, brDay(day(0)));
+		await pay("PAYMENT_CONFIRMED", p);
+		await pay("PAYMENT_REFUNDED", p);
+		const left = (await bizRow(a.id)).paid_until as Date;
+		const days = (left.getTime() - Date.now()) / 86_400_000;
+		expect(days).toBeGreaterThan(25);
+		expect(days).toBeLessThan(35);
+	});
+
+	it("pagamento antigo, de antes de uma pausa, não segura a devolvida", async () => {
+		const a = await account({ asaas_subscription_id: "sub_1" });
+		await sql`INSERT INTO billing_payments (asaas_payment_id, business_id, plan, ref, status, due_date)
+			VALUES (${`${a.token}-old`}, ${a.id}, 'monthly', 'sub_0', 'paid', '2026-01-10')`;
+		const p = monthly(a.customer, `${a.token}-1`, brDay(day(0)));
+		await pay("PAYMENT_CONFIRMED", p);
+		await pay("PAYMENT_REFUNDED", p);
+		expect(await bizRow(a.id)).toMatchObject({
+			subscription_status: "canceled",
+			paid_until: null,
+		});
+	});
+
 	it("devolver a mensalidade nova mantém a anterior; contestar bloqueia na hora", async () => {
 		for (const [event, kept] of [
 			["PAYMENT_REFUNDED", true],
