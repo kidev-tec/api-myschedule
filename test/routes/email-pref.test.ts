@@ -65,6 +65,11 @@ describe("token HMAC (domain)", () => {
 		expect(verifyEmailPrefToken("u2", t, "pepper")).toBe(false);
 		expect(verifyEmailPrefToken("u1", "deadbeef", "pepper")).toBe(false);
 	});
+
+	it("sem INTERNAL_KEY o pepper default é vazio", () => {
+		vi.stubEnv("INTERNAL_KEY", undefined);
+		expect(emailPrefToken("u1")).toBe(emailPrefToken("u1", ""));
+	});
 });
 
 describe("GET /v1/p/email-pref/:userId", () => {
@@ -88,6 +93,8 @@ describe("GET /v1/p/email-pref/:userId", () => {
 		const id = await makeUser(true);
 		const res = await app.request(url(id, "deadbeef"));
 		expect(res.status).toBe(404);
+		// sem query token → mesmo 404 (não revela nada)
+		expect((await app.request(`/v1/p/email-pref/${id}`)).status).toBe(404);
 	});
 
 	it("user inexistente com token válido → 404 (não revela existência)", async () => {

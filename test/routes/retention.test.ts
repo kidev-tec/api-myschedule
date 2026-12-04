@@ -146,6 +146,18 @@ describe("trial D-3/D-1/D+1 (AC3)", () => {
 			"sua degustação acaba em 3 dias",
 		);
 	});
+
+	it("business sem usuário → nada é enviado nem carimbado", async () => {
+		const [biz] = await sql`INSERT INTO businesses (name, slug, subscription_status, trial_ends_at)
+			VALUES (${`${RUN}-orphan`}, ${`${RUN}-orphan`}, 'pilot', ${day(3)}) RETURNING id`;
+		const body = await daily();
+		expect(body.retention).toMatchObject({ trial: 0 });
+		expect(
+			(
+				await sql`SELECT 1 FROM retention_notices WHERE business_id = ${(biz as { id: string }).id}`
+			).length,
+		).toBe(0);
+	});
 });
 
 describe("inactive 7/14/30d (AC4)", () => {
