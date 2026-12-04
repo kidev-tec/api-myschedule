@@ -39,11 +39,15 @@ const PREFIX = "Pro AggLink";
 const tag = `agl-${Date.now() % 1_000_000}`;
 let seq = 0;
 
+// contas criadas ao mesmo tempo: cada token vale para a sua conta
+const tokens = new Set<string>();
+verifyMock.mockImplementation(async (t: string) => {
+	if (!tokens.has(t)) throw new Error("invalid");
+	return { uid: t, email: `${t}@t.com`, name: `${PREFIX} ${t}` };
+});
+
 function as(u: string) {
-	verifyMock.mockImplementation(async (t: string) => {
-		if (t !== u) throw new Error("invalid");
-		return { uid: u, email: `${u}@t.com`, name: `${PREFIX} ${u}` };
-	});
+	tokens.add(u);
 	return { Authorization: `Bearer ${u}` };
 }
 

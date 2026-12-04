@@ -59,6 +59,10 @@ export function createApp(opts: {
 
 	// CORS do painel admin: antes da auth (preflight vem sem token).
 	app.use("/v1/admin/*", adminCors(opts.corsOrigins));
+	// o site também cria a conta e faz a assinatura (o app das lojas não vende)
+	for (const path of ["/v1/auth/sync", "/v1/me", "/v1/billing/*"]) {
+		app.use(path, adminCors(opts.corsOrigins));
+	}
 
 	// Tudo abaixo exige ID token Firebase válido, EXCETO o callback do
 	// Google Calendar (Google chama sem ID token; a chamada é autenticada

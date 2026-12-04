@@ -968,7 +968,7 @@ describe("/v1/clients", () => {
 		};
 		expect(postBody.error).toBe("assinatura necessária");
 		expect(postBody.hint).toBe(
-			"Sua assinatura não está em dia. Veja os planos para continuar usando o AGENVA.",
+			"Sua conta não tem um plano ativo. A agenda fica só para consulta.",
 		);
 		expect(postBody.subscription_status).toBe("incomplete");
 		// PATCH também
