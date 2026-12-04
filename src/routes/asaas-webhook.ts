@@ -17,6 +17,7 @@ import {
 	applyPayment,
 	applySubscriptionEnded,
 	type BillingOutcome,
+	DISPUTED,
 } from "../services/billing-state.js";
 import type { AppEnv } from "../types.js";
 
@@ -93,21 +94,20 @@ export function asaasWebhookRoutes(databaseUrl: string) {
 			return c.json({ ok: true, ignored: true });
 		}
 
+		const disputed = name === "PAYMENT_CHARGEBACK_REQUESTED";
 		const result =
 			outcome === "ended"
 				? await applySubscriptionEnded(db, customerId, body?.subscription?.id)
-				: await applyPayment(
-						db,
-						customerId,
-						outcome,
-						body?.payment as Partial<AsaasPayment>,
-					);
+				: await applyPayment(db, customerId, outcome, {
+						...body?.payment,
+						...(disputed ? { status: DISPUTED } : {}),
+					});
 		if (result.kind === "ignored") {
 			// cliente de outro ambiente, conta que nunca pagou ou cobrança antiga
 			console.log(`[webhook-asaas] ${event} sem efeito`);
 			return c.json({ ok: true, ignored: true });
 		}
-		if (name === "PAYMENT_CHARGEBACK_REQUESTED") {
+		if (disputed) {
 			await alertAdmins(databaseUrl, result.businessId);
 		}
 		console.log(`[webhook-asaas] ${result.businessId}: ${result.status}`);
