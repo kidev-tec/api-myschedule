@@ -160,7 +160,10 @@ export async function parseBody<T>(
 	schema: z.ZodType<T>,
 ): Promise<{ data: T } | { error: string }> {
 	const raw: unknown = await c.req.json().catch(() => null);
-	const parsed = schema.safeParse(raw);
+	// regra sem texto próprio também responde em português
+	const parsed = schema.safeParse(raw, {
+		error: () => "Dados inválidos. Confira os campos.",
+	});
 	if (!parsed.success) {
 		return { error: (parsed.error.issues[0] as { message: string }).message };
 	}
