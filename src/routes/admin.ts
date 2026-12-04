@@ -14,18 +14,29 @@
  * - GET  /professional-links vínculos profissional↔estabelecimento (RF-04)
  */
 
-import { and, asc, desc, eq, gte, ilike, lte, or, sql } from "drizzle-orm";
+import {
+	and,
+	asc,
+	desc,
+	eq,
+	gte,
+	ilike,
+	isNotNull,
+	lte,
+	or,
+	sql,
+} from "drizzle-orm";
 import { Hono } from "hono";
 import { type Db, getDb } from "../db/connection.js";
 import {
 	adminAuditLog,
 	businesses,
 	professionalLinks,
-	subscriptions,
 	supportTicketMessages,
 	supportTickets,
 	users,
 } from "../db/schema.js";
+import { effectiveStatus } from "../domain/access.js";
 import { clientIp, type PlatformAdmin } from "../middleware/admin-guard.js";
 import type { AppEnv } from "../types.js";
 import { BODY_MAX, BODY_MIN } from "./tickets.js";
@@ -524,9 +535,9 @@ export function adminRoutes(databaseUrl: string) {
 		});
 	});
 
-	// GET /subscribers — assinantes: assinaturas JOIN estabelecimento.
-	// SPEC-admin-mvp2 RF-02: estabelecimento, contato, status, plataforma,
-	// id externo (Asaas), expiração.
+	// GET /subscribers — assinantes: quem já pagou o AGENVA ao menos uma vez.
+	// A cobrança fica no próprio estabelecimento (plano, validade, ids do
+	// Asaas); a tabela `subscriptions` antiga não é mais escrita.
 	routes.get("/subscribers", async (c) => {
 		const pg = parsePagination(c);
 		if (!pg)
@@ -540,55 +551,71 @@ export function adminRoutes(databaseUrl: string) {
 			return c.json({ error: "status inválido." }, 400);
 		}
 
-		const conds = [eq(businesses.isPlatformInternal, false)];
+		const owners = ownersSubquery();
+		const conds = [
+			eq(businesses.isPlatformInternal, false),
+			isNotNull(businesses.plan),
+		];
 		if (q) {
 			conds.push(
 				or(
 					ilike(businesses.name, `%${q}%`),
-					ilike(subscriptions.externalId, `%${q}%`),
+					ilike(owners.email, `%${q}%`),
+					ilike(businesses.asaasSubscriptionId, `%${q}%`),
+					ilike(businesses.annualRef, `%${q}%`),
 				)!,
 			);
 		}
-		if (status) conds.push(eq(subscriptions.status, status));
+		// mesma regra do acesso (effectiveStatus): pago até X + 3 dias
+		const graceOk = sql`${businesses.paidUntil} + interval '3 days' > now()`;
+		const filters: Record<string, ReturnType<typeof sql>> = {
+			active: sql`(${businesses.subscriptionStatus} IN ('active', 'past_due') AND ${graceOk})
+				OR (${businesses.subscriptionStatus} = 'active' AND ${businesses.paidUntil} IS NULL)`,
+			past_due: sql`(${businesses.subscriptionStatus} IN ('active', 'past_due') AND NOT ${graceOk})
+				OR (${businesses.subscriptionStatus} = 'past_due' AND ${businesses.paidUntil} IS NULL)`,
+			canceled: sql`${businesses.subscriptionStatus} = 'canceled'`,
+		};
+		if (status) {
+			const filter = filters[status];
+			if (!filter) return c.json({ error: "status inválido." }, 400);
+			conds.push(sql`(${filter})`);
+		}
 		const where = and(...conds);
 
-		const owners = ownersSubquery();
 		const items = await db
 			.select({
-				id: subscriptions.id,
-				businessId: businesses.id,
-				businessName: businesses.name,
+				biz: businesses,
 				ownerEmail: owners.email,
-				platform: subscriptions.platform,
-				externalId: subscriptions.externalId,
-				status: subscriptions.status,
-				expiresAt: subscriptions.expiresAt,
 			})
-			.from(subscriptions)
-			.innerJoin(businesses, eq(subscriptions.businessId, businesses.id))
+			.from(businesses)
 			.leftJoin(owners, eq(owners.businessId, businesses.id))
 			.where(where)
-			.orderBy(desc(subscriptions.id))
+			.orderBy(desc(businesses.paidUntil), asc(businesses.name))
 			.limit(pg.pageSize)
 			.offset((pg.page - 1) * pg.pageSize);
 
 		const totalRows = await db
 			.select({ count: sql<number>`count(*)::int` })
-			.from(subscriptions)
-			.innerJoin(businesses, eq(subscriptions.businessId, businesses.id))
+			.from(businesses)
+			.leftJoin(owners, eq(owners.businessId, businesses.id))
 			.where(where);
 		const total = totalRows[0]!.count;
 
 		return c.json({
-			items: items.map((s) => ({
-				id: s.id,
-				business_id: s.businessId,
-				business_name: s.businessName,
-				owner_email: s.ownerEmail,
-				platform: s.platform,
-				external_id: s.externalId,
-				status: s.status,
-				expires_at: s.expiresAt?.toISOString() ?? null,
+			items: items.map(({ biz, ownerEmail }) => ({
+				id: biz.id,
+				business_id: biz.id,
+				business_name: biz.name,
+				owner_email: ownerEmail,
+				plan: biz.plan,
+				// situação que vale agora (pago até X + 3 dias, cancelada até o fim)
+				status: effectiveStatus(biz),
+				canceled: biz.subscriptionStatus === "canceled",
+				price_cents: biz.planPriceCents,
+				installments: biz.annualInstallments,
+				platform: "asaas",
+				external_id: biz.asaasSubscriptionId ?? biz.annualRef,
+				expires_at: biz.paidUntil?.toISOString() ?? null,
 			})),
 			page: pg.page,
 			page_size: pg.pageSize,

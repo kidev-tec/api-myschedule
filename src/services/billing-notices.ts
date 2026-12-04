@@ -29,6 +29,14 @@ export function dueStep(plan: Plan, left: number): number | null {
 	return reached.length > 0 ? Math.min(...reached) : null;
 }
 
+/** Onde a assinatura é gerenciada (o app das lojas não vende nem leva para lá). */
+export const SUBSCRIPTION_URL = "https://agenva.app.br/assinatura";
+
+/**
+ * Texto do aviso. `body` vai no push e no app: neutro, sem pedir para pagar
+ * nem citar outro lugar (regras da Apple e do Google). `email` pode levar
+ * ao site.
+ */
 export function noticeText(plan: Plan, left: number, paidUntil: Date) {
 	const [y, m, d] = brDate(paidUntil).split("-");
 	const when = `${d}/${m}/${y}`;
@@ -43,11 +51,15 @@ export function noticeText(plan: Plan, left: number, paidUntil: Date) {
 					: `${name} vence em ${left} dias`;
 	const body =
 		plan === "annual"
-			? `Vence em ${when} e não renova sozinho. Abra o AGENVA em Configurações para renovar.`
+			? `Vence em ${when} e não renova sozinho.`
 			: left < 0
-				? `Venceu em ${when}. Regularize em Configurações para continuar criando e editando. Se já pagou, aguarde a confirmação.`
-				: `Vence em ${when}. Se você paga com cartão, a cobrança é automática. Pix e boleto: pague pelo link enviado.`;
-	return { title, body };
+				? `Venceu em ${when}. Se já pagou, aguarde a confirmação.`
+				: `Vence em ${when}. Se você paga com cartão, a cobrança é automática.`;
+	const email =
+		plan === "monthly" && left >= 0
+			? `${body} Pix e boleto: pague pelo link enviado pelo Asaas ou em ${SUBSCRIPTION_URL}.`
+			: `${body} Para renovar, acesse ${SUBSCRIPTION_URL}.`;
+	return { title, body, email };
 }
 
 function escapeHtml(text: string) {
@@ -89,7 +101,7 @@ export async function sendBillingNotices(databaseUrl: string): Promise<number> {
 				.limit(1)
 		)[0];
 		if (!owner) continue;
-		const { title, body } = noticeText(plan, left, paidUntil);
+		const { title, body, email } = noticeText(plan, left, paidUntil);
 		await notify(databaseUrl, {
 			userId: owner.id,
 			type: "billing",
@@ -99,7 +111,7 @@ export async function sendBillingNotices(databaseUrl: string): Promise<number> {
 		await sendEmail({
 			to: owner.email,
 			subject: `AGENVA: ${title}`,
-			html: `<h2>${escapeHtml(title)}</h2><p>Olá, ${escapeHtml(owner.name)}.</p><p>${escapeHtml(body)}</p>`,
+			html: `<h2>${escapeHtml(title)}</h2><p>Olá, ${escapeHtml(owner.name)}.</p><p>${escapeHtml(email)}</p><p><a href="${SUBSCRIPTION_URL}">Minha assinatura</a></p>`,
 		});
 		sent++;
 	}

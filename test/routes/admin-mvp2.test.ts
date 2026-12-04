@@ -100,6 +100,9 @@ async function fixture(): Promise<Fix> {
 		VALUES (${secondId}, 'asaas', ${`sub-${adminToken}`}, 'active')
 		RETURNING id`;
 	const subscriptionId = subRows[0]?.id as string;
+	// cobrança nova: fica no próprio estabelecimento
+	await sqlx`UPDATE businesses SET plan = 'monthly', asaas_subscription_id = ${`sub-${adminToken}`},
+		plan_price_cents = 2990 WHERE id = ${secondId}`;
 
 	const linkRows = await sqlx`
 		INSERT INTO professional_links (aggregator_business_id, professional_user_id, status, requested_by)
@@ -212,9 +215,10 @@ describe("GET /v1/admin/subscribers (RF-02)", () => {
 	it("admin: lista assinaturas com business, filtro por status", async () => {
 		f = await fixture();
 		const fix = fx();
-		const res = await app.request("/v1/admin/subscribers?status=active", {
-			headers: authedAs(fix.adminToken),
-		});
+		const res = await app.request(
+			`/v1/admin/subscribers?status=active&q=sub-${fix.adminToken}`,
+			{ headers: authedAs(fix.adminToken) },
+		);
 		expect(res.status).toBe(200);
 		const json = (await res.json()) as {
 			items: {
@@ -230,6 +234,91 @@ describe("GET /v1/admin/subscribers (RF-02)", () => {
 		expect(json.items[0]!.external_id).toBe(`sub-${fix.adminToken}`);
 		expect(json.items[0]!.status).toBe("active");
 		expect(json.items[0]!.platform).toBe("asaas");
+	});
+
+	it("situação que vale agora: em dia, 3 dias de tolerância, vencida e cancelada", async () => {
+		f = await fixture();
+		const fix = fx();
+		const h = authedAs(fix.adminToken);
+		const q = `sub-${fix.adminToken}`;
+		const list = async (status = "") => {
+			const res = await app.request(
+				`/v1/admin/subscribers?q=${q}${status ? `&status=${status}` : ""}`,
+				{ headers: h },
+			);
+			return (await res.json()) as {
+				items: {
+					status: string;
+					canceled: boolean;
+					plan: string;
+					price_cents: number;
+				}[];
+				total: number;
+			};
+		};
+		const set = (status: string, days: number) =>
+			sqlx`UPDATE businesses SET subscription_status = ${status},
+				paid_until = now() + ${`${days} days`}::interval WHERE id = ${fix.secondId}`;
+
+		await set("active", -1); // venceu ontem: ainda na tolerância
+		expect((await list("active")).total).toBe(1);
+		expect((await list()).items[0]).toMatchObject({
+			status: "active",
+			plan: "monthly",
+			price_cents: 2990,
+			canceled: false,
+		});
+		await set("active", -5);
+		expect((await list("active")).total).toBe(0);
+		expect((await list("past_due")).items[0]?.status).toBe("past_due");
+		await set("canceled", 10);
+		expect((await list("canceled")).items[0]).toMatchObject({
+			status: "active",
+			canceled: true,
+		});
+		await sqlx`UPDATE businesses SET subscription_status = 'past_due', paid_until = NULL
+			WHERE id = ${fix.secondId}`;
+		expect((await list("past_due")).total).toBe(1);
+		expect((await list("nada")).total).toBeUndefined();
+	});
+
+	it("sem busca lista todos; anual mostra o id da compra anual", async () => {
+		f = await fixture();
+		const fix = fx();
+		await sqlx`UPDATE businesses SET plan = 'annual', asaas_subscription_id = NULL,
+			annual_ref = ${`ins-${fix.adminToken}`}, annual_installments = 12 WHERE id = ${fix.secondId}`;
+		const h = authedAs(fix.adminToken);
+		const all = await app.request("/v1/admin/subscribers?page_size=1", {
+			headers: h,
+		});
+		expect(all.status).toBe(200);
+		expect(((await all.json()) as { total: number }).total).toBeGreaterThan(0);
+		const res = await app.request(
+			`/v1/admin/subscribers?q=ins-${fix.adminToken}`,
+			{ headers: h },
+		);
+		const json = (await res.json()) as {
+			items: { external_id: string; plan: string; installments: number }[];
+		};
+		expect(json.items[0]).toMatchObject({
+			external_id: `ins-${fix.adminToken}`,
+			plan: "annual",
+			installments: 12,
+		});
+	});
+
+	it("quem nunca pagou não aparece; busca pelo e-mail do dono", async () => {
+		f = await fixture();
+		const fix = fx();
+		const h = authedAs(fix.adminToken);
+		const res = await app.request(
+			`/v1/admin/subscribers?q=${encodeURIComponent(`${fix.ownerToken}`)}`,
+			{ headers: h },
+		);
+		const json = (await res.json()) as { items: { business_name: string }[] };
+		// Studio (dono = ownerToken) está em teste e nunca pagou; Barber (dono
+		// ownerToken-b) pagou
+		expect(json.items.map((i) => i.business_name)).toEqual(["Barber MVP2"]);
 	});
 });
 
@@ -309,7 +398,7 @@ describe("validação e filtros das listas administrativas", () => {
 			expect(json.total).toBe(1);
 			expect(json.items[0]?.expires_at).toBeNull();
 		}
-		await sqlx`UPDATE subscriptions SET expires_at = '2030-01-01T00:00:00Z' WHERE id = ${fix.subscriptionId}`;
+		await sqlx`UPDATE businesses SET paid_until = '2030-01-01T00:00:00Z' WHERE id = ${fix.secondId}`;
 		const res = await app.request(
 			`/v1/admin/subscribers?q=${encodeURIComponent(`sub-${fix.adminToken}`)}`,
 			{ headers: h },
