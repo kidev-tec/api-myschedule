@@ -127,6 +127,12 @@ async function deliver(
 		title: text.subject,
 		body: text.body,
 	});
+	// Fail-close RF-R6/AC6 (LGPD): e-mail de reengajamento com unsubscribe
+	// 1-click só sai com INTERNAL_KEY — sem pepper o token seria inutilizável
+	// (endpoint 503) e o titular não conseguiria cancelar. notify in-app
+	// continua best-effort (já gravado acima).
+	const pepper = process.env.INTERNAL_KEY ?? "";
+	if (unsubscribe && !pepper) return;
 	const token = emailPrefToken(t.ownerId);
 	const footer = unsubscribe
 		? `<hr><p style="font-size:12px;color:#666">Não quer mais receber e-mails de novidades? <a href="${API_ORIGIN}/v1/p/email-pref/${t.ownerId}?token=${token}">Cancelar e-mails</a>.</p>`

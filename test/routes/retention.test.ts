@@ -4,9 +4,18 @@
  * Asaas desligado (roda mesmo sem ASAAS_API_KEY).
  */
 import postgres from "postgres";
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterAll,
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 
 const verifyMock = vi.hoisted(() => vi.fn());
+const sendEmailMock = vi.hoisted(() => vi.fn());
 vi.mock("firebase-admin/auth", () => ({
 	getAuth: () => ({
 		verifyIdToken: verifyMock,
@@ -16,8 +25,12 @@ vi.mock("firebase-admin/auth", () => ({
 vi.mock("firebase-admin/app", () => ({
 	getApps: vi.fn(() => [{} as never]),
 }));
+vi.mock("../../src/services/email.js", () => ({
+	sendEmail: sendEmailMock,
+}));
 
 import { createApp } from "../../src/app.js";
+import { sendRetentionNotices } from "../../src/services/retention.js";
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL as string;
 const sql = postgres(DATABASE_URL);
@@ -260,5 +273,54 @@ describe("churn 1×/mês (AC5)", () => {
 		expect(
 			await sql`SELECT 1 FROM retention_notices WHERE business_id = ${floor.id}`,
 		).toHaveLength(0);
+	});
+});
+
+describe("fail-close RF-R6/AC6: INTERNAL_KEY ausente + RESEND presente", () => {
+	beforeEach(() => {
+		sendEmailMock.mockClear();
+		delete process.env.INTERNAL_KEY; // nullish: cobre o ramo ?? "" do fonte
+		vi.stubEnv("RESEND_API_KEY", "re_test");
+	});
+	afterEach(() => {
+		vi.stubEnv("INTERNAL_KEY", "kret");
+		vi.stubEnv("RESEND_API_KEY", "");
+	});
+
+	it("inactive: notify gravado, e-mail NÃO enviado (unsubscribe 1-click impossível)", async () => {
+		const biz = await account({ subscription_status: "active" });
+		await sql`UPDATE businesses SET created_at = ${day(-8)} WHERE id = ${biz.id}`;
+		await sql`UPDATE users SET retention_opt_in = true WHERE id = ${biz.owner}`;
+		// service direto: com INTERNAL_KEY vazio a rota /internal nem autentica
+		const counts = await sendRetentionNotices(DATABASE_URL);
+		expect(counts.inactive).toBe(1);
+		expect(sendEmailMock).not.toHaveBeenCalled();
+		const [n] =
+			await sql`SELECT 1 FROM notifications WHERE user_id = ${biz.owner}`;
+		expect(n).toBeTruthy();
+	});
+
+	it("churn idem: sem e-mail, notice carimbado e notify gravado", async () => {
+		const biz = await account({ subscription_status: "active" });
+		for (const d of [-20, -19, -18, -17]) await appt(biz.id, day(d));
+		await appt(biz.id, day(-5));
+		const counts = await sendRetentionNotices(DATABASE_URL);
+		expect(counts.churn).toBe(1);
+		expect(sendEmailMock).not.toHaveBeenCalled();
+		const [n] =
+			await sql`SELECT 1 FROM notifications WHERE user_id = ${biz.owner}`;
+		expect(n).toBeTruthy();
+	});
+
+	it("trial (transacional, sem unsubscribe) continua saindo por e-mail", async () => {
+		await account({
+			subscription_status: "pilot",
+			trial_ends_at: day(3),
+		});
+		const counts = await sendRetentionNotices(DATABASE_URL);
+		expect(counts.trial).toBe(1);
+		expect(sendEmailMock).toHaveBeenCalledTimes(1);
+		const payload = sendEmailMock.mock.calls[0][0] as { html: string };
+		expect(payload.html).not.toContain("email-pref");
 	});
 });
