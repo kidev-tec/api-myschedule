@@ -53,7 +53,7 @@ export function noticeText(plan: Plan, left: number, paidUntil: Date) {
 		plan === "annual"
 			? `Vence em ${when} e não renova sozinho.`
 			: left < 0
-				? `Venceu em ${when}. Até o pagamento, a agenda fica só para consulta. Se já pagou, aguarde a confirmação.`
+				? `Venceu em ${when}. Se já pagou, aguarde a confirmação.`
 				: `Vence em ${when}. Se você paga com cartão, a cobrança é automática.`;
 	const email =
 		plan === "monthly" && left >= 0
