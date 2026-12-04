@@ -53,6 +53,7 @@ async function topBlock(db: Db, monthly: number, annual: number) {
 		WITH b AS (
 			SELECT created_at, subscription_status, suspended_at, plan,
 				plan_price_cents, subscription_status_changed_at,
+				asaas_subscription_id,
 				CASE
 					WHEN subscription_status IN ('active', 'past_due') THEN now()
 					WHEN subscription_status = 'canceled'
@@ -84,7 +85,8 @@ async function topBlock(db: Db, monthly: number, annual: number) {
 			COALESCE(round(avg(
 				CEIL(EXTRACT(EPOCH FROM (terminus - created_at)) / 2592000.0)
 				* monthly_equiv
-			)), 0)::int AS ltv_avg_cents
+				) FILTER (WHERE asaas_subscription_id IS NOT NULL)
+				), 0)::int AS ltv_avg_cents
 		FROM b
 	`)) as Row[];
 	const t = rows[0]!;
@@ -281,7 +283,8 @@ async function ticketsBlock(db: Db) {
 			count(*) FILTER (WHERE t.status IN ('resolved', 'closed')
 				AND t.updated_at >= now() - interval '30 days'
 				AND t.updated_at - t.created_at <= interval '48 hours')::int AS resolved_48h,
-			round(avg(EXTRACT(EPOCH FROM (frt.first_staff - t.created_at)) / 60))::int
+			round(avg(EXTRACT(EPOCH FROM (frt.first_staff - t.created_at)) / 60)
+				FILTER (WHERE t.created_at >= now() - interval '30 days'))::int
 				AS avg_first_response_min
 		FROM support_tickets t
 		LEFT JOIN LATERAL (

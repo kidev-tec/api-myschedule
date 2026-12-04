@@ -355,6 +355,13 @@ async function fixture(): Promise<Fix> {
 		VALUES (${t3}, 'staff', 'resposta',
 			${new Date(Date.now() - 3_600_000)})`;
 	await t(4, "open", 3, 3);
+	// F2 (SPEC §5): ticket 40d atrás com resposta staff 2h depois — fora da
+	// janela 30d, NÃO entra na média do FRT (sem o filtro daria avg 90).
+	const t5 = await t(5, "resolved", 960, 936);
+	await sqlx`
+		INSERT INTO support_ticket_messages (ticket_id, author_role, body, created_at)
+		VALUES (${t5}, 'staff', 'resposta antiga',
+			${new Date(Date.now() - 958 * 3_600_000)})`;
 	void t1;
 	void t2;
 
@@ -547,6 +554,58 @@ describe("GET /v1/admin/metrics — SPEC-metrics-dashboard", () => {
 					(2 * 2990 + 3 * d + 4 * 2990 + 2 * 2990 + d + 3 * 1000 + 3 * d) / 7,
 				),
 			});
+		} finally {
+			await cleanup(f.prefix);
+		}
+	});
+
+	it("F3/ADR-M6: LTV só conta tenants com asaas_subscription_id", async () => {
+		const f = await fixture();
+		try {
+			// zera não-internos (mesma receita do teste de estado vazio)
+			await sqlx`
+				DELETE FROM appointments WHERE business_id IN (
+					SELECT id FROM businesses WHERE slug LIKE ${`%${f.prefix}%`})`;
+			await sqlx`
+				DELETE FROM support_tickets WHERE business_id IN (
+					SELECT id FROM businesses WHERE slug LIKE ${`%${f.prefix}%`})`;
+			await sqlx`
+				DELETE FROM transactions WHERE business_id IN (
+					SELECT id FROM businesses WHERE slug LIKE ${`%${f.prefix}%`})`;
+			await sqlx`
+				DELETE FROM clients WHERE business_id IN (
+					SELECT id FROM businesses WHERE slug LIKE ${`%${f.prefix}%`})`;
+			await sqlx`
+				DELETE FROM services WHERE business_id IN (
+					SELECT id FROM businesses WHERE slug LIKE ${`%${f.prefix}%`})`;
+			await sqlx`
+				DELETE FROM users WHERE business_id IN (
+					SELECT id FROM businesses WHERE slug LIKE ${`%${f.prefix}%`}
+						AND is_platform_internal = false)`;
+			await sqlx`
+				DELETE FROM businesses WHERE slug LIKE ${`%${f.prefix}%`}
+					AND is_platform_internal = false`;
+			// P assinante (40d → 2 meses equivalentes); Q ativo SEM assinatura
+			// (80d → 3 meses) — não pode entrar no LTV.
+			await biz(f.prefix, "P", {
+				status: "active",
+				created: daysAgo(40),
+				price: 2990,
+				sub: "sub-P",
+				plan: "monthly",
+			});
+			await biz(f.prefix, "Q", {
+				status: "active",
+				created: daysAgo(80),
+				price: 2990,
+				plan: "monthly",
+			});
+			const res = await metrics(f, authedAs(f.adminToken));
+			const body = (await res.json()) as MetricsJson;
+			expect(body.top.total_tenants).toBe(2);
+			expect(body.top.active).toBe(2);
+			// com o filtro: só P → 2×2990 = 5980; sem filtro daria (5980+8970)/2 = 7475
+			expect(body.top.ltv_avg_cents).toBe(5980);
 		} finally {
 			await cleanup(f.prefix);
 		}
