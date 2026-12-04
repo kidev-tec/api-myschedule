@@ -1007,7 +1007,39 @@ describe("pagamentos (aviso do Asaas)", () => {
 		expect(brDay((await bizRow(a.id)).paid_until)).toBe("2027-01-31");
 	});
 
-	it("devolver a mensalidade de quem também tem anual tira só um mês", async () => {
+	it("devolver a mensalidade que passou do fim do anual volta ao fim do anual", async () => {
+		const a = await account({
+			subscription_status: "active",
+			asaas_subscription_id: "sub_1",
+			paid_until: day(10),
+		});
+		await sql`INSERT INTO billing_payments (asaas_payment_id, business_id, plan, ref, status, due_date)
+			VALUES (${`${a.token}-v`}, ${a.id}, 'annual', ${`${a.token}-v`}, 'paid', '2026-11-01')`;
+		const p = monthly(a.customer, `${a.token}-1`, brDay(day(5)));
+		await pay("PAYMENT_CONFIRMED", p);
+		await pay("PAYMENT_REFUNDED", p);
+		const left = (await bizRow(a.id)).paid_until as Date;
+		const days = (left.getTime() - Date.now()) / 86_400_000;
+		expect(days).toBeGreaterThan(9);
+		expect(days).toBeLessThan(11);
+	});
+
+	it("devolver mensalidade que vencia dentro do anual não tira dias", async () => {
+		const until = day(60);
+		const a = await account({
+			subscription_status: "active",
+			asaas_subscription_id: "sub_1",
+			paid_until: until,
+		});
+		await sql`INSERT INTO billing_payments (asaas_payment_id, business_id, plan, ref, status, due_date)
+			VALUES (${`${a.token}-v`}, ${a.id}, 'annual', ${`${a.token}-v`}, 'paid', '2026-11-01')`;
+		const p = monthly(a.customer, `${a.token}-1`, brDay(day(0)));
+		await pay("PAYMENT_CONFIRMED", p);
+		await pay("PAYMENT_REFUNDED", p);
+		expect(brDay((await bizRow(a.id)).paid_until)).toBe(brDay(until));
+	});
+
+	it("devolução sem data de vencimento tira um mês de quem tem anual", async () => {
 		const a = await account({
 			subscription_status: "active",
 			asaas_subscription_id: "sub_1",
@@ -1015,14 +1047,68 @@ describe("pagamentos (aviso do Asaas)", () => {
 		});
 		await sql`INSERT INTO billing_payments (asaas_payment_id, business_id, plan, ref, status, due_date)
 			VALUES (${`${a.token}-v`}, ${a.id}, 'annual', ${`${a.token}-v`}, 'paid', '2026-11-01')`;
-		const p = monthly(a.customer, `${a.token}-1`, brDay(day(0)));
-		await pay("PAYMENT_CONFIRMED", p);
-		await pay("PAYMENT_REFUNDED", p);
-		const left = (await bizRow(a.id)).paid_until as Date;
-		const days = (left.getTime() - Date.now()) / 86_400_000;
+		await sql`INSERT INTO billing_payments (asaas_payment_id, business_id, plan, ref, status)
+			VALUES (${`${a.token}-1`}, ${a.id}, 'monthly', 'sub_1', 'paid')`;
+		await pay("PAYMENT_REFUNDED", {
+			id: `${a.token}-1`,
+			customer: a.customer,
+			subscription: "sub_1",
+		});
+		const days =
+			(((await bizRow(a.id)).paid_until as Date).getTime() - Date.now()) /
+			86_400_000;
 		expect(days).toBeGreaterThan(25);
 		expect(days).toBeLessThan(35);
 	});
+
+	it("mensal paga antes do anual: devolver a mensal tira só o mês dela", async () => {
+		const a = await account({ asaas_subscription_id: "sub_1" });
+		const m = monthly(a.customer, `${a.token}-1`, brDay(day(2)));
+		await pay("PAYMENT_CONFIRMED", m);
+		await pay("PAYMENT_CONFIRMED", {
+			id: `${a.token}-y`,
+			customer: a.customer,
+			externalReference: "agenva-annual",
+			dueDate: brDay(day(1)),
+		});
+		const full = (await bizRow(a.id)).paid_until as Date;
+		await pay("PAYMENT_REFUNDED", m);
+		const left = (await bizRow(a.id)).paid_until as Date;
+		const days = (full.getTime() - left.getTime()) / 86_400_000;
+		expect(days).toBeGreaterThan(30);
+		expect(days).toBeLessThan(35);
+	});
+
+	it.each([
+		["mensal antiga dentro do anual: mantém", "monthly", 0, 60, [59, 61]],
+		["mensal antiga além do anual: tira um mês", "monthly", 5, 35, [3, 8]],
+		["anual antigo: tira um ano", "annual", 0, 400, [33, 37]],
+	] as const)(
+		"pagamento de antes da coluna nova (%s)",
+		async (_l, plan, due, until, [min, max]) => {
+			const a = await account({
+				subscription_status: "active",
+				asaas_subscription_id: "sub_1",
+				paid_until: day(until),
+			});
+			const ref = plan === "annual" ? `${a.token}-n` : "sub_1";
+			await sql`INSERT INTO billing_payments (asaas_payment_id, business_id, plan, ref, status, due_date)
+				VALUES (${`${a.token}-v`}, ${a.id}, 'annual', ${`${a.token}-v`}, 'paid', '2026-11-01'),
+				       (${`${a.token}-n`}, ${a.id}, ${plan}, ${ref}, 'paid', ${brDay(day(due))})`;
+			await pay("PAYMENT_REFUNDED", {
+				id: `${a.token}-n`,
+				customer: a.customer,
+				dueDate: brDay(day(due)),
+				...(plan === "annual"
+					? { externalReference: "agenva-annual" }
+					: { subscription: "sub_1" }),
+			});
+			const left = (await bizRow(a.id)).paid_until as Date;
+			const days = (left.getTime() - Date.now()) / 86_400_000;
+			expect(days).toBeGreaterThan(min);
+			expect(days).toBeLessThan(max);
+		},
+	);
 
 	it("pagamento antigo, de antes de uma pausa, não segura a devolvida", async () => {
 		const a = await account({ asaas_subscription_id: "sub_1" });

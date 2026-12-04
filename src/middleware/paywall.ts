@@ -78,8 +78,8 @@ export function requireWritableFactory(databaseUrl: string) {
 			return c.json(
 				{
 					error: "assinatura necessária",
-					// sem preço no texto: o valor vem do painel (GET /plans)
-					hint: "Sua assinatura não está em dia. Veja os planos para continuar usando o AGENVA.",
+					// neutro: o app das lojas não pode levar para a compra
+					hint: "Sua conta não tem um plano ativo. A agenda fica só para consulta.",
 					subscription_status: effectiveStatus(gate),
 				},
 				402,

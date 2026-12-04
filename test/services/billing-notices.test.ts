@@ -39,12 +39,15 @@ describe("texto do aviso", () => {
 	it.each([
 		["monthly", 3, "Sua assinatura vence em 3 dias", "10/12/2026"],
 		["monthly", 1, "Sua assinatura vence amanhã", "automática"],
-		["monthly", 0, "Sua assinatura vence hoje", "Pix"],
-		["monthly", -2, "Assinatura vencida", "Regularize"],
+		["monthly", 0, "Sua assinatura vence hoje", "cartão"],
+		["monthly", -2, "Assinatura vencida", "aguarde a confirmação"],
 		["annual", 30, "Seu plano anual vence em 30 dias", "não renova sozinho"],
 	] as const)("%s %i", (plan, left, title, body) => {
 		const t = noticeText(plan, left, end);
 		expect(t.title).toBe(title);
 		expect(t.body).toContain(body);
+		// push/app neutro; só o e-mail leva ao site
+		expect(t.body).not.toMatch(/agenva\.app\.br|Configurações|link/);
+		expect(t.email).toContain("https://agenva.app.br/assinatura");
 	});
 });
