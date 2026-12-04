@@ -108,6 +108,10 @@ async function onPaid(
 		.update(businesses)
 		.set({
 			subscriptionStatus: "active",
+			// 0044: carimba a transição de status (churn — SPEC-metrics ADR-M4)
+			...(biz.subscriptionStatus !== "active"
+				? { subscriptionStatusChangedAt: new Date() }
+				: {}),
 			plan,
 			paidUntil,
 		})
@@ -232,7 +236,11 @@ export function applyPayment(
 			if (status === "active") status = "past_due";
 			await tx
 				.update(businesses)
-				.set({ subscriptionStatus: status })
+				.set({
+					subscriptionStatus: status,
+					// 0044: carimba a transição (SPEC-metrics ADR-M4)
+					subscriptionStatusChangedAt: new Date(),
+				})
 				.where(eq(businesses.id, biz.id));
 		} else {
 			if (neverPaid(biz)) return IGNORED;
@@ -259,6 +267,10 @@ export function applyPayment(
 					.update(businesses)
 					.set({
 						subscriptionStatus: status,
+						// 0044: carimba a transição (SPEC-metrics ADR-M4)
+						...(biz.subscriptionStatus !== status
+							? { subscriptionStatusChangedAt: new Date() }
+							: {}),
 						// contestação bloqueia na hora; devolução só tira o que foi devolvido
 						paidUntil:
 							payment.status === DISPUTED
@@ -320,7 +332,12 @@ export function applySubscriptionEnded(
 		}
 		await tx
 			.update(businesses)
-			.set({ subscriptionStatus: "canceled", asaasSubscriptionId: null })
+			.set({
+				subscriptionStatus: "canceled",
+				asaasSubscriptionId: null,
+				// 0044: carimba a transição (SPEC-metrics ADR-M4)
+				subscriptionStatusChangedAt: new Date(),
+			})
 			.where(eq(businesses.id, biz.id));
 		return { kind: "done", status: "canceled", businessId: biz.id };
 	});
