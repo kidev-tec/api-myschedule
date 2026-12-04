@@ -142,7 +142,9 @@ async function remainingAfterRefund(
 		plan === "annual" ? p.ref !== ref : p.asaasPaymentId !== paymentId,
 	);
 	const mine = paid.filter((p) => !others.includes(p));
-	const known = mine.filter((p) => p.addedSecs !== null);
+	// tempo exato só se TODOS os pagamentos desta compra o guardaram (uma
+	// parcela de antes da 0043 deixa o total desconhecido)
+	const exact = mine.length > 0 && mine.every((p) => p.addedSecs !== null);
 	let remaining = biz.trialEndsAt;
 	// mensalidade que continua paga vale até um mês depois do vencimento dela
 	for (const p of others) {
@@ -153,8 +155,8 @@ async function remainingAfterRefund(
 	// compra anual que continua paga: desfaz só o tempo que esta somou
 	if (biz.paidUntil && others.some((p) => p.plan === "annual")) {
 		let until: Date;
-		if (known.length > 0) {
-			const secs = known.reduce((n, p) => n + (p.addedSecs as number), 0);
+		if (exact) {
+			const secs = mine.reduce((n, p) => n + (p.addedSecs as number), 0);
 			until = new Date(biz.paidUntil.getTime() - secs * 1000);
 		} else {
 			// pagamento antigo, sem o tempo guardado: estima pelo vencimento.

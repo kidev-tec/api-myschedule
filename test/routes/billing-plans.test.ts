@@ -1110,6 +1110,28 @@ describe("pagamentos (aviso do Asaas)", () => {
 		},
 	);
 
+	it("anual parcelado com 1ª parcela de antes da 0043: estima e tira o ano", async () => {
+		const a = await account({
+			subscription_status: "active",
+			plan: "annual",
+			paid_until: day(400),
+		});
+		const ins = `${a.token}-ins`;
+		await sql`INSERT INTO billing_payments (asaas_payment_id, business_id, plan, ref, status, due_date, added_secs)
+			VALUES (${`${a.token}-v`}, ${a.id}, 'annual', ${`${a.token}-v`}, 'paid', '2026-11-01', NULL),
+			       (${`${a.token}-1`}, ${a.id}, 'annual', ${ins}, 'paid', '2026-12-01', NULL),
+			       (${`${a.token}-2`}, ${a.id}, 'annual', ${ins}, 'paid', '2027-01-01', 0)`;
+		await pay("PAYMENT_REFUNDED", {
+			id: `${a.token}-2`,
+			customer: a.customer,
+			installment: ins,
+		});
+		const left = (await bizRow(a.id)).paid_until as Date;
+		const days = (left.getTime() - Date.now()) / 86_400_000;
+		expect(days).toBeGreaterThan(33);
+		expect(days).toBeLessThan(37);
+	});
+
 	it("pagamento antigo, de antes de uma pausa, não segura a devolvida", async () => {
 		const a = await account({ asaas_subscription_id: "sub_1" });
 		await sql`INSERT INTO billing_payments (asaas_payment_id, business_id, plan, ref, status, due_date)
