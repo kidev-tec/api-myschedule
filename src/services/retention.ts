@@ -32,7 +32,10 @@ function escapeHtml(text: string) {
 }
 
 /** Copy congelada SPEC §5: assunto + corpo neutro (notify) + frase do e-mail. */
-export function retentionText(kind: "trial" | "inactive" | "churn", step: number) {
+export function retentionText(
+	kind: "trial" | "inactive" | "churn",
+	step: number,
+) {
 	if (kind === "trial") {
 		if (step === 3)
 			return {
@@ -58,24 +61,28 @@ export function retentionText(kind: "trial" | "inactive" | "churn", step: number
 			return {
 				subject: "sua agenda está vazia há 7 dias",
 				body: "Faz 7 dias que você não registra atendimentos.",
-				email: "Faz 7 dias que sua agenda não registra um atendimento. Seu histórico e seus clientes continuam guardados.",
+				email:
+					"Faz 7 dias que sua agenda não registra um atendimento. Seu histórico e seus clientes continuam guardados.",
 			};
 		if (step === 14)
 			return {
 				subject: "ainda quer usar sua agenda?",
 				body: "Faz 14 dias sem atendimentos registrados.",
-				email: "Faz 14 dias que sua agenda não registra um atendimento. Se precisar de ajuda para retomar, é só chamar.",
+				email:
+					"Faz 14 dias que sua agenda não registra um atendimento. Se precisar de ajuda para retomar, é só chamar.",
 			};
 		return {
 			subject: "sua agenda continua guardada",
 			body: "Faz 30 dias sem atendimentos; seus dados estão intactos.",
-			email: "Sua agenda continua guardada: clientes, histórico e horários estão intactos. Quando quiser voltar, está tudo pronto.",
+			email:
+				"Sua agenda continua guardada: clientes, histórico e horários estão intactos. Quando quiser voltar, está tudo pronto.",
 		};
 	}
 	return {
 		subject: "tudo certo por aí?",
 		body: "Notamos menos agendamentos que o usual. Precisa de ajuda?",
-		email: "Notamos menos agendamentos que o usual nas últimas semanas. Se algo travou ou precisar de ajuda, é só chamar o suporte.",
+		email:
+			"Notamos menos agendamentos que o usual nas últimas semanas. Se algo travou ou precisar de ajuda, é só chamar o suporte.",
 	};
 }
 
@@ -91,7 +98,12 @@ type Target = {
 /** Marca ANTES de enviar (idempotente); false = já saiu. */
 async function markFresh(
 	databaseUrl: string,
-	t: { businessId: string; kind: "trial" | "inactive" | "churn"; ref: string; step: number },
+	t: {
+		businessId: string;
+		kind: "trial" | "inactive" | "churn";
+		ref: string;
+		step: number;
+	},
 ): Promise<boolean> {
 	const db = getDb(databaseUrl);
 	const fresh = await db
@@ -196,8 +208,14 @@ async function trialNotices(databaseUrl: string): Promise<number> {
 /** Inatividade 7/14/30d: exige retention_opt_in (LGPD). */
 async function inactiveNotices(databaseUrl: string): Promise<number> {
 	const db = getDb(databaseUrl);
-	const rows = await db
-		.execute<{ business_id: string; days: number; ref: string; owner_id: string; owner_name: string; owner_email: string }>(sql`
+	const rows = await db.execute<{
+		business_id: string;
+		days: number;
+		ref: string;
+		owner_id: string;
+		owner_name: string;
+		owner_email: string;
+	}>(sql`
 			SELECT b.id AS business_id,
 				(now()::date - COALESCE(
 					(SELECT MAX(a.created_at) FROM appointments a
@@ -253,8 +271,12 @@ async function inactiveNotices(databaseUrl: string): Promise<number> {
 async function churnNotices(databaseUrl: string): Promise<number> {
 	const db = getDb(databaseUrl);
 	const month = brDate(new Date()).slice(0, 7);
-	const rows = await db
-		.execute<{ business_id: string; owner_id: string; owner_name: string; owner_email: string }>(sql`
+	const rows = await db.execute<{
+		business_id: string;
+		owner_id: string;
+		owner_name: string;
+		owner_email: string;
+	}>(sql`
 			SELECT b.id AS business_id,
 				u.id AS owner_id, u.name AS owner_name, u.email AS owner_email
 			FROM businesses b

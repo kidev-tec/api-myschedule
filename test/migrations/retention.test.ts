@@ -40,7 +40,8 @@ describe("0044 — SQL da migration (pg_temp)", () => {
 			WHERE attrelid = 'pg_temp.users'::regclass AND attname = 'retention_opt_in'
 			AND NOT attisdropped`;
 		expect(col).toHaveLength(1);
-		const [d] = await sql`SELECT pg_get_expr(adbin, adrelid) AS def FROM pg_attrdef
+		const [d] =
+			await sql`SELECT pg_get_expr(adbin, adrelid) AS def FROM pg_attrdef
 			WHERE adrelid = 'pg_temp.users'::regclass AND adnum = (
 				SELECT attnum FROM pg_attribute
 				WHERE attrelid = 'pg_temp.users'::regclass AND attname = 'retention_opt_in')`;
@@ -52,11 +53,15 @@ describe("0044 — catálogo da base de teste (real)", () => {
 	it("retention_notices: RLS ENABLE+FORCE, zero policies, PK composta", async () => {
 		const [t] = await sql`SELECT relrowsecurity, relforcerowsecurity
 			FROM pg_class WHERE relname = 'retention_notices'`;
-		expect(t).toMatchObject({ relrowsecurity: true, relforcerowsecurity: true });
+		expect(t).toMatchObject({
+			relrowsecurity: true,
+			relforcerowsecurity: true,
+		});
 		const policies = await sql`SELECT * FROM pg_policies
 			WHERE tablename = 'retention_notices'`;
 		expect(policies).toHaveLength(0);
-		const pk = await sql`SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint
+		const pk =
+			await sql`SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint
 			WHERE conrelid = 'retention_notices'::regclass AND contype = 'p'`;
 		expect((pk[0] as { def: string }).def).toBe(
 			"PRIMARY KEY (business_id, kind, ref, step)",

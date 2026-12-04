@@ -17,7 +17,6 @@ import { cors } from "hono/cors";
 import { type Db, getDb } from "../db/connection.js";
 import { billingPayments, businesses, users } from "../db/schema.js";
 import { effectiveStatus, GRACE_DAYS } from "../domain/access.js";
-import { SUBSCRIPTION_URL } from "../services/billing-notices.js";
 import { brDate, type Installment, type Plan } from "../domain/pricing.js";
 import { linkInstallments, type PromoLink } from "../domain/promo-link.js";
 import {
@@ -32,6 +31,7 @@ import {
 	loadAsaasConfig,
 	updateCustomerCpf,
 } from "../services/asaas.js";
+import { SUBSCRIPTION_URL } from "../services/billing-notices.js";
 import { paidMonths } from "../services/billing-state.js";
 import { loadPlans, loadSettings } from "../services/plans.js";
 import {

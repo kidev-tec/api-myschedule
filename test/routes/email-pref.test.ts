@@ -12,8 +12,11 @@ vi.mock("firebase-admin/app", () => ({
 	getApps: vi.fn(() => [{} as never]),
 }));
 
-import { emailPrefToken, verifyEmailPrefToken } from "../../src/domain/email-pref-token.js";
 import { createApp } from "../../src/app.js";
+import {
+	emailPrefToken,
+	verifyEmailPrefToken,
+} from "../../src/domain/email-pref-token.js";
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL as string;
 const sql = postgres(DATABASE_URL);
@@ -30,9 +33,11 @@ let seq = 0;
 
 async function makeUser(optIn: boolean): Promise<string> {
 	const slug = `${RUN}-${seq++}`;
-	const [biz] = await sql`INSERT INTO businesses (name, slug, subscription_status)
+	const [biz] =
+		await sql`INSERT INTO businesses (name, slug, subscription_status)
 		VALUES (${slug}, ${slug}, 'incomplete') RETURNING id`;
-	const [u] = await sql`INSERT INTO users (business_id, firebase_uid, email, name, retention_opt_in)
+	const [u] =
+		await sql`INSERT INTO users (business_id, firebase_uid, email, name, retention_opt_in)
 		VALUES (${(biz as { id: string }).id}, ${`uid-${slug}`}, ${`${slug}@t.com`}, 'Pro Pref', ${optIn})
 		RETURNING id`;
 	return (u as { id: string }).id;
@@ -72,7 +77,8 @@ describe("GET /v1/p/email-pref/:userId", () => {
 		const html = await res.text();
 		expect(html).toContain("Você não vai mais receber e-mails de novidades");
 		expect(html).not.toMatch(/@t\.com/); // sem PII
-		const [row] = await sql`SELECT retention_opt_in FROM users WHERE id = ${id}`;
+		const [row] =
+			await sql`SELECT retention_opt_in FROM users WHERE id = ${id}`;
 		expect((row as { retention_opt_in: boolean }).retention_opt_in).toBe(false);
 		// re-click = mesmo estado
 		expect((await app.request(url(id, token))).status).toBe(200);
@@ -95,9 +101,7 @@ describe("GET /v1/p/email-pref/:userId", () => {
 		vi.stubEnv("RESEND_API_KEY", "");
 		process.env.INTERNAL_KEY = "";
 		const id = "00000000-0000-4000-8000-000000000998";
-		const res = await app.request(
-			url(id, emailPrefToken(id, "")),
-		);
+		const res = await app.request(url(id, emailPrefToken(id, "")));
 		expect(res.status).toBe(503);
 		delete process.env.INTERNAL_KEY;
 	});

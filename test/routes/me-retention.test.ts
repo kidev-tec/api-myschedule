@@ -43,7 +43,12 @@ async function syncUser(h: Record<string, string>) {
 	});
 }
 
-function req(h: Record<string, string>, method: string, path: string, body?: unknown) {
+function req(
+	h: Record<string, string>,
+	method: string,
+	path: string,
+	body?: unknown,
+) {
 	return app.request(path, {
 		method,
 		headers: { "content-type": "application/json", ...h },
@@ -84,7 +89,9 @@ describe("GET /v1/billing/subscription (AC8)", () => {
 	it("traz subscription_url do site", async () => {
 		const h = authed(uid());
 		expect((await syncUser(h)).status).toBe(201);
-		const sub = (await (await req(h, "GET", "/v1/billing/subscription")).json()) as {
+		const sub = (await (
+			await req(h, "GET", "/v1/billing/subscription")
+		).json()) as {
 			subscription_url: string;
 		};
 		expect(sub.subscription_url).toBe("https://agenva.app.br/assinatura");

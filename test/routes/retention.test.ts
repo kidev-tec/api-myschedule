@@ -47,18 +47,21 @@ async function account(fields: Record<string, unknown> = {}): Promise<Biz> {
 	};
 	const [biz] = await sql`INSERT INTO businesses ${sql(row)} RETURNING id`;
 	const id = (biz as { id: string }).id;
-	const [u] = await sql`INSERT INTO users (business_id, firebase_uid, email, name)
+	const [u] =
+		await sql`INSERT INTO users (business_id, firebase_uid, email, name)
 		VALUES (${id}, ${token}, ${`${token}@t.com`}, 'Pro Ret') RETURNING id`;
 	return { id, owner: (u as { id: string }).id };
 }
 
 /** Appt com created_at explícito (churn conta por created_at, source≠block). */
 async function appt(bizId: string, createdAt: Date) {
-	const [svc] = await sql`INSERT INTO services (business_id, name, duration_min, price_cents)
+	const [svc] =
+		await sql`INSERT INTO services (business_id, name, duration_min, price_cents)
 		VALUES (${bizId}, 'Corte', 30, 5000) RETURNING id`;
 	const [cli] = await sql`INSERT INTO clients (business_id, name, phone_e164)
 		VALUES (${bizId}, 'Cliente', '+5511999999999') RETURNING id`;
-	const [usr] = await sql`SELECT id FROM users WHERE business_id = ${bizId} LIMIT 1`;
+	const [usr] =
+		await sql`SELECT id FROM users WHERE business_id = ${bizId} LIMIT 1`;
 	await sql`INSERT INTO appointments (business_id, client_id, service_id, user_id,
 		starts_at, ends_at, occupied_until, created_at, source)
 		VALUES (${bizId}, ${(cli as { id: string }).id}, ${(svc as { id: string }).id},
@@ -122,7 +125,9 @@ describe("trial D-3/D-1/D+1 (AC3)", () => {
 			WHERE business_id IN (SELECT id FROM businesses WHERE slug LIKE ${`${RUN}%`})
 			AND business_id <> ${noTrial.id} ORDER BY step`;
 		expect(rows.map((r) => r.step)).toEqual([-1, 1, 3]);
-		expect(rows.every((r) => (r as { kind: string }).kind === "trial")).toBe(true);
+		expect(rows.every((r) => (r as { kind: string }).kind === "trial")).toBe(
+			true,
+		);
 		// 2ª execução imediata → 0 (insert-before-send)
 		const second = await daily();
 		expect(second.retention).toMatchObject({ trial: 0 });
@@ -185,11 +190,13 @@ describe("inactive 7/14/30d (AC4)", () => {
 		await sql`UPDATE businesses SET created_at = ${day(-8)} WHERE id = ${biz.id}`;
 		await sql`UPDATE users SET retention_opt_in = true WHERE id = ${biz.owner}`;
 		// appt ontem, mas block
-		const [svc] = await sql`INSERT INTO services (business_id, name, duration_min, price_cents)
+		const [svc] =
+			await sql`INSERT INTO services (business_id, name, duration_min, price_cents)
 			VALUES (${biz.id}, 'Corte', 30, 5000) RETURNING id`;
 		const [cli] = await sql`INSERT INTO clients (business_id, name, phone_e164)
 			VALUES (${biz.id}, 'Cliente', '+5511999999999') RETURNING id`;
-		const [usr] = await sql`SELECT id FROM users WHERE business_id = ${biz.id} LIMIT 1`;
+		const [usr] =
+			await sql`SELECT id FROM users WHERE business_id = ${biz.id} LIMIT 1`;
 		await sql`INSERT INTO appointments (business_id, client_id, service_id, user_id,
 			starts_at, ends_at, occupied_until, created_at, source)
 			VALUES (${biz.id}, ${(cli as { id: string }).id}, ${(svc as { id: string }).id},
@@ -226,10 +233,12 @@ describe("churn 1×/mês (AC5)", () => {
 		expect(second.retention).toMatchObject({ churn: 0 });
 		const [row] = await sql`SELECT kind, ref, step FROM retention_notices
 			WHERE business_id = ${down.id}`;
-		const month = new Date(Date.now() - 3 * 3_600_000).toISOString().slice(0, 7);
+		const month = new Date(Date.now() - 3 * 3_600_000)
+			.toISOString()
+			.slice(0, 7);
 		expect(row).toMatchObject({ kind: "churn", ref: month, step: 0 });
 		expect(
-			(await sql`SELECT 1 FROM retention_notices WHERE business_id = ${floor.id}`),
+			await sql`SELECT 1 FROM retention_notices WHERE business_id = ${floor.id}`,
 		).toHaveLength(0);
 	});
 });

@@ -547,7 +547,7 @@ export function meRoutes(databaseUrl: string) {
 			theme_color?: unknown;
 			buffer_min?: unknown;
 			retention_opt_in?: unknown;
-			} | null;
+		} | null;
 		// PATCH parcial: cada campo é opcional, mas se vier tem que ser válido.
 		// (ensureProvisioned do app faz PATCH só com business_type; o
 		// onboarding manda nome + segmento.)
@@ -726,10 +726,7 @@ export function meRoutes(databaseUrl: string) {
 		}
 		// 0044: consentimento mora no users (não no business)
 		if (retentionOptIn !== undefined) {
-			await db
-				.update(users)
-				.set({ retentionOptIn })
-				.where(eq(users.id, me.id));
+			await db.update(users).set({ retentionOptIn }).where(eq(users.id, me.id));
 		}
 		return c.json({
 			ok: true,

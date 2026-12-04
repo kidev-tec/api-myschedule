@@ -21,12 +21,12 @@ import {
 	updateSubscriptionValue,
 } from "../services/asaas.js";
 import { sendBillingNotices } from "../services/billing-notices.js";
-import { sendRetentionNotices } from "../services/retention.js";
 import {
 	applyPayment,
 	type BillingOutcome,
 	paidMonths,
 } from "../services/billing-state.js";
+import { sendRetentionNotices } from "../services/retention.js";
 import type { AppEnv } from "../types.js";
 
 const PAYMENT_OUTCOME: Record<string, BillingOutcome> = {

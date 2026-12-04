@@ -13,7 +13,9 @@ export function emailPrefToken(
 	userId: string,
 	pepper: string = process.env.INTERNAL_KEY ?? "",
 ): string {
-	return createHmac("sha256", pepper).update(`${DOMAIN}:${userId}`).digest("hex");
+	return createHmac("sha256", pepper)
+		.update(`${DOMAIN}:${userId}`)
+		.digest("hex");
 }
 
 /** Validação em constant-time. */

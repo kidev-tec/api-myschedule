@@ -819,7 +819,9 @@ export const retentionNotices = pgTable(
 		businessId: uuid("business_id")
 			.notNull()
 			.references(() => businesses.id, { onDelete: "cascade" }),
-		kind: varchar("kind", { length: 12 }).$type<"trial" | "inactive" | "churn">().notNull(),
+		kind: varchar("kind", { length: 12 })
+			.$type<"trial" | "inactive" | "churn">()
+			.notNull(),
 		ref: varchar("ref", { length: 10 }).notNull(),
 		step: integer("step").notNull(),
 		sentAt: timestamp("sent_at", { withTimezone: true }).notNull().defaultNow(),
