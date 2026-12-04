@@ -17,8 +17,8 @@ import { cors } from "hono/cors";
 import { type Db, getDb } from "../db/connection.js";
 import { billingPayments, businesses, users } from "../db/schema.js";
 import { effectiveStatus, GRACE_DAYS } from "../domain/access.js";
-import { brDate, installmentOptions, type Plan } from "../domain/pricing.js";
-import type { PromoLink } from "../domain/promo-link.js";
+import { brDate, type Installment, type Plan } from "../domain/pricing.js";
+import { linkInstallments, type PromoLink } from "../domain/promo-link.js";
 import {
 	type AsaasConfig,
 	cancelSubscription,
@@ -114,7 +114,7 @@ type Offer = {
 	priceCents: number;
 	regularCents: number;
 	cycles: number | null;
-	installments: ReturnType<typeof installmentOptions>;
+	installments: Installment[];
 };
 
 /** O que o link oferece: o plano e o preço são dele, não os do painel geral. */
@@ -126,10 +126,7 @@ async function promoOffer(db: Db, link: PromoLink): Promise<Offer> {
 		priceCents: link.priceCents,
 		regularCents: annual ? settings.annualCents : settings.monthlyCents,
 		cycles: annual ? null : link.monthlyCycles,
-		installments:
-			annual && link.allowInstallments
-				? installmentOptions(link.priceCents, settings.installmentRates)
-				: [],
+		installments: linkInstallments(link, settings.installmentRates),
 	};
 }
 

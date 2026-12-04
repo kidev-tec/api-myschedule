@@ -818,6 +818,9 @@ export const promoLinks = pgTable("promo_links", {
 	priceCents: integer("price_cents").notNull(),
 	monthlyCycles: integer("monthly_cycles"),
 	allowInstallments: boolean("allow_installments").notNull().default(false),
+	// 0042: NULL = até 12x; sem juros ignora a tabela geral
+	maxInstallments: integer("max_installments"),
+	interestFree: boolean("interest_free").notNull().default(false),
 	emails: jsonb("emails").$type<string[]>().notNull().default([]),
 	maxPaid: integer("max_paid"),
 	startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),

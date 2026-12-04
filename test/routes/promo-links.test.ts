@@ -155,6 +155,8 @@ const LINK = {
 	price_cents: 1990,
 	monthly_cycles: 6,
 	allow_installments: true,
+	max_installments: 6 as number | null,
+	interest_free: true,
 	emails: [] as string[],
 	max_paid: null as number | null,
 	starts_at: day(-1).toISOString(),
@@ -184,6 +186,8 @@ const ANNUAL = {
 	price_cents: 30000,
 	monthly_cycles: 6,
 	allow_installments: true,
+	max_installments: null as number | null,
+	interest_free: false,
 };
 /** Asaas normal: cria o que pedirem; `pays` = cobranças já abertas. */
 const okAsaas =
@@ -213,6 +217,8 @@ describe("painel: links de promoção", () => {
 			price_cents: 1990,
 			monthly_cycles: 6,
 			allow_installments: false,
+			max_installments: null,
+			interest_free: false,
 			opened: 0,
 		});
 		const y = await make({
@@ -241,6 +247,8 @@ describe("painel: links de promoção", () => {
 		[{ plan: "semanal" }, /plano/],
 		[{ emails: ["x"] }, /e-mail/],
 		[{ max_paid: 0 }, /limite/i],
+		[{ ...ANNUAL, max_installments: 1 }, /2 a 12/],
+		[{ ...ANNUAL, max_installments: 13 }, /2 a 12/],
 		[{ monthly_cycles: 99 }, /36/],
 		[{ ends_at: day(-2).toISOString() }, /depois do início/],
 		[{ name: " " }, /nome/],
@@ -439,6 +447,42 @@ describe("pagar pelo link", () => {
 		const row = await bizRow(a.id);
 		await paid(a, { installment: row.annual_ref });
 		expect(await listed(l.id)).toMatchObject({ paid: 1 });
+	});
+
+	it("sem juros até 3x: cobra só as parcelas do link; desligar não apaga", async () => {
+		const l = await make({
+			...ANNUAL,
+			max_installments: 3,
+			interest_free: true,
+		});
+		const a = await account();
+		expect(await (await open(a.token, l.code)).json()).toMatchObject({
+			installments: [
+				{ count: 2, total_cents: 30000 },
+				{ count: 3, total_cents: 30000 },
+			],
+		});
+		asaas = okAsaas();
+		const pay3 = await checkout(a.token, {
+			promo_code: l.code,
+			installments: 3,
+			expected_cents: 30000,
+		});
+		expect(pay3.status).toBe(201);
+		expect(calls.at(-1)?.body).toMatchObject({
+			installmentCount: 3,
+			totalValue: 300,
+		});
+		const b = await account();
+		expect(
+			(await checkout(b.token, { promo_code: l.code, installments: 4 })).status,
+		).toBe(400);
+
+		const off = await patch(l.id, { enabled: false });
+		expect(await off.json()).toMatchObject({
+			max_installments: 3,
+			interest_free: true,
+		});
 	});
 
 	it("preço do link mudou com a tela aberta → avisa", async () => {
