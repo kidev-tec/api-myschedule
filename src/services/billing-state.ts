@@ -80,7 +80,7 @@ async function onPaid(
 	plan: Plan,
 	ref: string,
 	dueDate: string,
-) {
+): Promise<number> {
 	// parcelado avisa uma vez por parcela: o ano só é somado na primeira
 	const [seen] = await tx
 		.select({ n: count() })
@@ -112,6 +112,12 @@ async function onPaid(
 			paidUntil,
 		})
 		.where(eq(businesses.id, biz.id));
+	// quanto tempo este pagamento somou (para desfazer se for devolvido)
+	const from = later(biz.paidUntil, new Date());
+	return Math.max(
+		0,
+		Math.round(((paidUntil as Date).getTime() - from.getTime()) / 1000),
+	);
 }
 
 /** O que continua pago (ou em teste) depois de devolver a compra atual. */
@@ -135,6 +141,8 @@ async function remainingAfterRefund(
 	const others = paid.filter((p) =>
 		plan === "annual" ? p.ref !== ref : p.asaasPaymentId !== paymentId,
 	);
+	const mine = paid.filter((p) => !others.includes(p));
+	const known = mine.filter((p) => p.addedSecs !== null);
 	let remaining = biz.trialEndsAt;
 	// mensalidade que continua paga vale até um mês depois do vencimento dela
 	for (const p of others) {
@@ -142,20 +150,25 @@ async function remainingAfterRefund(
 			remaining = later(remaining, endOfBrDay(addMonths(p.dueDate, 1)));
 		}
 	}
-	// compra anual que continua paga: desfaz só o período desta
+	// compra anual que continua paga: desfaz só o tempo que esta somou
 	if (biz.paidUntil && others.some((p) => p.plan === "annual")) {
-		// mensalidade que vencia dentro do anual não tinha somado nenhum dia
-		const added =
-			plan === "annual" ||
-			!dueDate ||
-			endOfBrDay(addMonths(dueDate, 1)) >= biz.paidUntil;
-		const months = plan === "annual" ? -12 : -1;
-		remaining = later(
-			remaining,
-			added
+		let until: Date;
+		if (known.length > 0) {
+			const secs = known.reduce((n, p) => n + (p.addedSecs as number), 0);
+			until = new Date(biz.paidUntil.getTime() - secs * 1000);
+		} else {
+			// pagamento antigo, sem o tempo guardado: estima pelo vencimento.
+			// Mensalidade que vencia dentro do anual não tinha somado dias.
+			const added =
+				plan === "annual" ||
+				!dueDate ||
+				endOfBrDay(addMonths(dueDate, 1)) >= biz.paidUntil;
+			const months = plan === "annual" ? -12 : -1;
+			until = added
 				? endOfBrDay(addMonths(brDate(biz.paidUntil), months))
-				: biz.paidUntil,
-		);
+				: biz.paidUntil;
+		}
+		remaining = later(remaining, until);
 	}
 	return remaining !== null && remaining > new Date() ? remaining : null;
 }
@@ -198,13 +211,14 @@ export function applyPayment(
 		}
 
 		let status = biz.subscriptionStatus;
+		let addedSecs: number | undefined;
 		if (outcome === "paid") {
 			// parcela confirmada depois que a compra foi devolvida/contestada: o
 			// aviso chega com outro id, mas é a mesma compra — não libera de novo
 			if (plan === "annual" && (await wasRefunded(tx, biz.id, ref))) {
 				return IGNORED;
 			}
-			await onPaid(tx, biz, plan, ref, payment.dueDate ?? brDate());
+			addedSecs = await onPaid(tx, biz, plan, ref, payment.dueDate ?? brDate());
 			status = "active";
 		} else if (outcome === "overdue") {
 			const other =
@@ -269,6 +283,7 @@ export function applyPayment(
 				valueCents:
 					payment.value === undefined ? null : Math.round(payment.value * 100),
 				dueDate: payment.dueDate ?? null,
+				...(addedSecs === undefined ? {} : { addedSecs }),
 			};
 			await tx
 				.insert(billingPayments)

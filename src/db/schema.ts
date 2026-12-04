@@ -786,6 +786,8 @@ export const billingPayments = pgTable("billing_payments", {
 		.notNull(),
 	valueCents: integer("value_cents"),
 	dueDate: date("due_date"),
+	/** 0043: segundos que este pagamento somou ao acesso (NULL = antigo). */
+	addedSecs: integer("added_secs"),
 	createdAt: timestamp("created_at", { withTimezone: true })
 		.notNull()
 		.defaultNow(),
