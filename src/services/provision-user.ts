@@ -109,7 +109,7 @@ export async function provisionUser(
 					...(opts.segment ? { businessType: opts.segment } : {}),
 					// conta nova: 7 dias de degustação, depois só assinando
 					...newAccountTrial(),
-					// 0044: nascimento do status (SPEC-metrics ADR-M4)
+					// 0045: nascimento do status (SPEC-metrics ADR-M4)
 					subscriptionStatusChangedAt: new Date(),
 				})
 				.returning()

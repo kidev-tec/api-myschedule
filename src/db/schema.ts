@@ -87,7 +87,7 @@ export const businesses = pgTable("businesses", {
 		// 'pilot' = grupo legado marcado pela migration 0029
 		.default("incomplete"),
 	trialEndsAt: timestamp("trial_ends_at", { withTimezone: true }),
-	// 0044 (SPEC-metrics-dashboard ADR-M4): quando o subscription_status
+	// 0045 (SPEC-metrics-dashboard ADR-M4): quando o subscription_status
 	// mudou pela última vez. NULL = transição desconhecida (pré-carimbo).
 	subscriptionStatusChangedAt: timestamp("subscription_status_changed_at", {
 		withTimezone: true,

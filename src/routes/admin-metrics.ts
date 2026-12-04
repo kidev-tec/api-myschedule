@@ -9,7 +9,7 @@
  * Rebase pós-freeze (staging 2.3.x): o preço do plano agora vive no banco
  * (billing_settings + businesses.plan_price_cents, migration 0040). MRR usa
  * COALESCE(plan_price_cents, billing_settings.monthly_cents) — a env
- * ASAAS_PLAN_VALUE não existe mais. O carimbo 0044 alimenta churn/LTV.
+ * ASAAS_PLAN_VALUE não existe mais. O carimbo 0045 alimenta churn/LTV.
  */
 
 import { sql } from "drizzle-orm";
@@ -370,7 +370,7 @@ async function aggregate(db: Db) {
 			generated_at: new Date().toISOString(),
 			plan_value_cents: monthly,
 			price_source: "billing_settings",
-			churn_note: "carimbos de transição começam no deploy (0044)",
+			churn_note: "carimbos de transição começam no deploy (0045)",
 		},
 		top,
 		funnel: { last_30d: funnel30, all_time: funnelAll },

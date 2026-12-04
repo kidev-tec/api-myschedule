@@ -135,7 +135,7 @@ export function schoolRoutes(databaseUrl: string) {
 				.set({
 					subscriptionStatus: "active",
 					trialEndsAt: expires,
-					// 0044: carimba a transição (SPEC-metrics ADR-M4)
+					// 0045: carimba a transição (SPEC-metrics ADR-M4)
 					subscriptionStatusChangedAt: now,
 				})
 				.where(eq(businesses.id, biz.id));
@@ -158,7 +158,7 @@ export function schoolRoutes(databaseUrl: string) {
 			.set({
 				subscriptionStatus: "pilot",
 				trialEndsAt: newEnds,
-				// 0044: carimba a transição (SPEC-metrics ADR-M4)
+				// 0045: carimba a transição (SPEC-metrics ADR-M4)
 				subscriptionStatusChangedAt: now,
 			})
 			.where(eq(businesses.id, biz.id));

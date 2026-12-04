@@ -308,7 +308,7 @@ describe("POST /webhooks/asaas", () => {
 		expect(res.status).toBe(200);
 	});
 
-	it("0044 (SPEC-metrics AC4): transição de status carimba subscription_status_changed_at; repetição não move", async () => {
+	it("0045 (SPEC-metrics AC4): transição de status carimba subscription_status_changed_at; repetição não move", async () => {
 		const bizId = await createBusinessWithCustomer(
 			"Pro Teste Wh Stamp",
 			"cus_wh_stamp",

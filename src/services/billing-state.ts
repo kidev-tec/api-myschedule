@@ -108,7 +108,7 @@ async function onPaid(
 		.update(businesses)
 		.set({
 			subscriptionStatus: "active",
-			// 0044: carimba a transição de status (churn — SPEC-metrics ADR-M4)
+			// 0045: carimba a transição de status (churn — SPEC-metrics ADR-M4)
 			...(biz.subscriptionStatus !== "active"
 				? { subscriptionStatusChangedAt: new Date() }
 				: {}),
@@ -238,7 +238,7 @@ export function applyPayment(
 				.update(businesses)
 				.set({
 					subscriptionStatus: status,
-					// 0044: carimba a transição (SPEC-metrics ADR-M4)
+					// 0045: carimba a transição (SPEC-metrics ADR-M4)
 					subscriptionStatusChangedAt: new Date(),
 				})
 				.where(eq(businesses.id, biz.id));
@@ -267,7 +267,7 @@ export function applyPayment(
 					.update(businesses)
 					.set({
 						subscriptionStatus: status,
-						// 0044: carimba a transição (SPEC-metrics ADR-M4)
+						// 0045: carimba a transição (SPEC-metrics ADR-M4)
 						...(biz.subscriptionStatus !== status
 							? { subscriptionStatusChangedAt: new Date() }
 							: {}),
@@ -335,7 +335,7 @@ export function applySubscriptionEnded(
 			.set({
 				subscriptionStatus: "canceled",
 				asaasSubscriptionId: null,
-				// 0044: carimba a transição (SPEC-metrics ADR-M4)
+				// 0045: carimba a transição (SPEC-metrics ADR-M4)
 				subscriptionStatusChangedAt: new Date(),
 			})
 			.where(eq(businesses.id, biz.id));
