@@ -453,11 +453,13 @@ describe("POST /v1/tickets/:id/messages — reabre se resolved/closed", () => {
 describe("GET /v1/admin/tickets — painel", () => {
 	it("valida query: q > 120 e status > 20 → 400; q busca por assunto", async () => {
 		const fix = fx();
+		// único: sobra de outra execução no banco local não entra na busca
+		const subject = `AssuntoBuscavel ${crypto.randomUUID()}`;
 		await app.request("/v1/tickets", {
 			method: "POST",
 			headers: authedAs(fix.ownerToken),
 			body: JSON.stringify({
-				subject: "AssuntoBuscavel",
+				subject,
 				body: "mensagem válida",
 			}),
 		});
@@ -472,7 +474,7 @@ describe("GET /v1/admin/tickets — painel", () => {
 		expect(longStatus.status).toBe(400);
 		// q que bate no ASSUNTO (não no nome do business) — branch do ilike(subject)
 		const bySubject = await app.request(
-			`/v1/admin/tickets?q=AssuntoBuscavel&status=open`,
+			`/v1/admin/tickets?q=${encodeURIComponent(subject)}&status=open`,
 			{ headers: authedAs(fix.adminToken) },
 		);
 		expect(bySubject.status).toBe(200);

@@ -14,34 +14,62 @@ describe("public-target: canWrite (tabela de decisão)", () => {
 	const past = new Date(Date.now() - 86_400_000);
 
 	it("active → true (independente de trial_ends_at)", () => {
-		expect(canWrite("active", null)).toBe(true);
-		expect(canWrite("active", past)).toBe(true);
+		expect(canWrite({ subscriptionStatus: "active", trialEndsAt: null })).toBe(
+			true,
+		);
+		expect(canWrite({ subscriptionStatus: "active", trialEndsAt: past })).toBe(
+			true,
+		);
 	});
 
 	it("pilot → sem data não vence; com data vale até ela", () => {
-		expect(canWrite("pilot", null)).toBe(true);
-		expect(canWrite("pilot", future)).toBe(true);
-		expect(canWrite("pilot", past)).toBe(false);
+		expect(canWrite({ subscriptionStatus: "pilot", trialEndsAt: null })).toBe(
+			true,
+		);
+		expect(canWrite({ subscriptionStatus: "pilot", trialEndsAt: future })).toBe(
+			true,
+		);
+		expect(canWrite({ subscriptionStatus: "pilot", trialEndsAt: past })).toBe(
+			false,
+		);
 	});
 
 	it("incomplete → false (não-pagante não recebe booking)", () => {
-		expect(canWrite("incomplete", null)).toBe(false);
-		expect(canWrite("incomplete", future)).toBe(false);
+		expect(
+			canWrite({ subscriptionStatus: "incomplete", trialEndsAt: null }),
+		).toBe(false);
+		expect(
+			canWrite({ subscriptionStatus: "incomplete", trialEndsAt: future }),
+		).toBe(false);
 	});
 
 	it("canceled / past_due → false", () => {
-		expect(canWrite("canceled", future)).toBe(false);
-		expect(canWrite("past_due", future)).toBe(false);
+		expect(
+			canWrite({ subscriptionStatus: "canceled", trialEndsAt: future }),
+		).toBe(false);
+		expect(
+			canWrite({ subscriptionStatus: "past_due", trialEndsAt: future }),
+		).toBe(false);
 	});
 
 	it("trial legado → false (gratuidade extinta, pós-0029 não existe)", () => {
-		expect(canWrite("trial", future)).toBe(false);
-		expect(canWrite("trial", null)).toBe(false);
+		expect(canWrite({ subscriptionStatus: "trial", trialEndsAt: future })).toBe(
+			false,
+		);
+		expect(canWrite({ subscriptionStatus: "trial", trialEndsAt: null })).toBe(
+			false,
+		);
 	});
 
 	it("desconhecido / null → false (fail-closed)", () => {
-		expect(canWrite("whatever", future)).toBe(false);
-		expect(canWrite(null, future)).toBe(false);
-		expect(canWrite(null, null)).toBe(false);
+		expect(
+			canWrite({ subscriptionStatus: "whatever", trialEndsAt: future }),
+		).toBe(false);
+		expect(canWrite({ subscriptionStatus: null, trialEndsAt: future })).toBe(
+			false,
+		);
+		expect(canWrite({ subscriptionStatus: null, trialEndsAt: null })).toBe(
+			false,
+		);
 	});
 });

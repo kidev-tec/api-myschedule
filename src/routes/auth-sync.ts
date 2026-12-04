@@ -33,7 +33,12 @@ import {
 	users,
 	workingHours,
 } from "../db/schema.js";
-import { cancelSubscription, loadAsaasConfig } from "../services/asaas.js";
+import {
+	cancelSubscription,
+	deleteAnnualPayment,
+	getAnnualState,
+	loadAsaasConfig,
+} from "../services/asaas.js";
 import { provisionUser } from "../services/provision-user.js";
 import type { AppEnv } from "../types.js";
 
@@ -135,16 +140,33 @@ export function authSyncRoutes(databaseUrl: string) {
 
 		const biz = (
 			await db
-				.select({ subscriptionId: businesses.asaasSubscriptionId })
+				.select({
+					subscriptionId: businesses.asaasSubscriptionId,
+					annualRef: businesses.annualRef,
+					installments: businesses.annualInstallments,
+				})
 				.from(businesses)
 				.where(eq(businesses.id, me.businessId))
 				.limit(1)
 		)[0]!;
-		if (biz.subscriptionId) {
+		if (biz.subscriptionId || biz.annualRef) {
 			try {
 				const config = loadAsaasConfig(process.env);
 				if (!config) throw new Error("ASAAS_API_KEY ausente");
-				await cancelSubscription(config, biz.subscriptionId);
+				if (biz.subscriptionId) {
+					await cancelSubscription(config, biz.subscriptionId);
+				}
+				// anual ainda não pago: apaga a cobrança; o já pago fica
+				if (biz.annualRef) {
+					const state = await getAnnualState(
+						config,
+						biz.annualRef,
+						biz.installments,
+					);
+					if (state.kind === "payable") {
+						await deleteAnnualPayment(config, biz.annualRef, biz.installments);
+					}
+				}
 			} catch (e) {
 				console.error("[conta] falha ao cancelar a assinatura no Asaas:", e);
 				return c.json(

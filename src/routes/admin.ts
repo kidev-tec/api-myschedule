@@ -109,6 +109,11 @@ function ownersSubquery() {
 			>`max(case when ${users.role} = 'owner' then ${users.email} end)`.as(
 				"email",
 			),
+			name: sql<
+				string | null
+			>`max(case when ${users.role} = 'owner' then ${users.name} end)`.as(
+				"owner_name",
+			),
 		})
 		.from(users)
 		.groupBy(users.businessId)
@@ -169,6 +174,7 @@ export function adminRoutes(databaseUrl: string) {
 				name: businesses.name,
 				slug: businesses.slug,
 				ownerEmail: owners.email,
+				ownerName: owners.name,
 				subscriptionStatus: businesses.subscriptionStatus,
 				trialEndsAt: businesses.trialEndsAt,
 				suspendedAt: businesses.suspendedAt,
@@ -194,6 +200,7 @@ export function adminRoutes(databaseUrl: string) {
 				name: t.name,
 				slug: t.slug,
 				owner_email: t.ownerEmail,
+				owner_name: t.ownerName,
 				subscription_status: t.subscriptionStatus,
 				trial_ends_at: t.trialEndsAt?.toISOString() ?? null,
 				suspended_at: t.suspendedAt?.toISOString() ?? null,
@@ -216,6 +223,7 @@ export function adminRoutes(databaseUrl: string) {
 				name: businesses.name,
 				slug: businesses.slug,
 				ownerEmail: owners.email,
+				ownerName: owners.name,
 				subscriptionStatus: businesses.subscriptionStatus,
 				trialEndsAt: businesses.trialEndsAt,
 				suspendedAt: businesses.suspendedAt,
@@ -235,6 +243,7 @@ export function adminRoutes(databaseUrl: string) {
 			name: t.name,
 			slug: t.slug,
 			owner_email: t.ownerEmail,
+			owner_name: t.ownerName,
 			subscription_status: t.subscriptionStatus,
 			trial_ends_at: t.trialEndsAt?.toISOString() ?? null,
 			suspended_at: t.suspendedAt?.toISOString() ?? null,

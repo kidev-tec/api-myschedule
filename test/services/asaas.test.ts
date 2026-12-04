@@ -26,15 +26,13 @@ describe("loadAsaasConfig", () => {
 		expect(loadAsaasConfig({ ASAAS_API_KEY: "   " })).toBeNull();
 	});
 
-	it("configura com defaults (sandbox) e plano em centavos", () => {
+	it("configura com defaults (sandbox)", () => {
 		const cfg = loadAsaasConfig({
 			ASAAS_API_KEY: "key-123",
-			ASAAS_PLAN_VALUE: "2990",
 		});
 		expect(cfg).toEqual({
 			apiKey: "key-123",
 			baseUrl: "https://api-sandbox.asaas.com",
-			planValueCents: 2990,
 		});
 	});
 
@@ -44,16 +42,6 @@ describe("loadAsaasConfig", () => {
 			ASAAS_BASE_URL: "https://api.asaas.com/",
 		});
 		expect(cfg?.baseUrl).toBe("https://api.asaas.com");
-	});
-
-	it("plano inválido/ausente vira 0 (rota responde 503)", () => {
-		const cfg = loadAsaasConfig({ ASAAS_API_KEY: "k" });
-		expect(cfg?.planValueCents).toBe(0);
-		const cfg2 = loadAsaasConfig({
-			ASAAS_API_KEY: "k",
-			ASAAS_PLAN_VALUE: "abc",
-		});
-		expect(cfg2?.planValueCents).toBe(0);
 	});
 });
 
@@ -116,6 +104,7 @@ describe("createCustomer", () => {
 			createSubscription(cfg, {
 				customerId: "cus_1",
 				nextDueDate: "2026-09-21",
+				valueCents: 2990,
 			}),
 		).rejects.toThrow("Asaas 500");
 	});
@@ -149,13 +138,13 @@ describe("createSubscription", () => {
 		);
 		const cfg = loadAsaasConfig({
 			ASAAS_API_KEY: "k",
-			ASAAS_PLAN_VALUE: "2990",
 		});
 		if (cfg === null) throw new Error("config deveria estar ativa");
 
 		const sub = await createSubscription(cfg, {
 			customerId: "cus_1",
 			nextDueDate: "2026-09-21",
+			valueCents: 2990,
 		});
 
 		expect(sub.id).toBe("sub_1");
