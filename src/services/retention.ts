@@ -19,8 +19,7 @@ import { notify } from "./notify.js";
 export type RetentionCount = { trial: number; inactive: number; churn: number };
 
 /** Onde a API responde (o link de unsubscribe precisa ser absoluto). */
-export const API_ORIGIN =
-	process.env.API_ORIGIN ?? "https://api-agenva.kidev.tec.br";
+export const API_ORIGIN = "https://api-agenva.kidev.tec.br";
 
 const WHATSAPP = "https://wa.me/559892093812";
 

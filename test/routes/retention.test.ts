@@ -37,7 +37,10 @@ const day = (n: number) => new Date(Date.now() + n * 86_400_000);
 type Biz = { id: string; owner: string };
 
 /** Conta direto no banco (sem /auth/sync: seed minimalista). */
-async function account(fields: Record<string, unknown> = {}): Promise<Biz> {
+async function account(
+	fields: Record<string, unknown> = {},
+	userName = "Pro Ret",
+): Promise<Biz> {
 	const token = `${RUN}-${seq++}`;
 	const row = {
 		name: token,
@@ -47,9 +50,8 @@ async function account(fields: Record<string, unknown> = {}): Promise<Biz> {
 	};
 	const [biz] = await sql`INSERT INTO businesses ${sql(row)} RETURNING id`;
 	const id = (biz as { id: string }).id;
-	const [u] =
-		await sql`INSERT INTO users (business_id, firebase_uid, email, name)
-		VALUES (${id}, ${token}, ${`${token}@t.com`}, 'Pro Ret') RETURNING id`;
+	const [u] = await sql`INSERT INTO users (business_id, firebase_uid, email, name)
+		VALUES (${id}, ${token}, ${`${token}@t.com`}, ${userName}) RETURNING id`;
 	return { id, owner: (u as { id: string }).id };
 }
 
@@ -115,9 +117,13 @@ describe("POST /v1/internal/billing-daily — bloco retention", () => {
 
 describe("trial D-3/D-1/D+1 (AC3)", () => {
 	it("hoje+3 → step 3; hoje+1 → step 1; hoje−1 → step −1; sem trial_ends_at → 0", async () => {
-		await account({ subscription_status: "pilot", trial_ends_at: day(3) });
+		await account(
+			{ subscription_status: "pilot", trial_ends_at: day(3) },
+			"Dona & Cia <Me>",
+		);
 		await account({ subscription_status: "pilot", trial_ends_at: day(1) });
 		await account({ subscription_status: "pilot", trial_ends_at: day(-1) });
+		await account({ subscription_status: "pilot", trial_ends_at: day(5) }); // fora da janela
 		const noTrial = await account({ subscription_status: "pilot" });
 		const first = await daily();
 		expect(first.retention).toMatchObject({ trial: 3 });
