@@ -5,6 +5,7 @@
  * 1. confere com o Asaas as cobranças (aviso perdido libera/atualiza a conta)
  * 2. devolve ao preço normal quem terminou os meses de promoção
  * 3. avisa quem está perto de vencer
+ * 4. retenção: trial/inatividade/churn (0044, roda mesmo sem Asaas)
  */
 
 import { eq, or, sql } from "drizzle-orm";
@@ -20,6 +21,7 @@ import {
 	updateSubscriptionValue,
 } from "../services/asaas.js";
 import { sendBillingNotices } from "../services/billing-notices.js";
+import { sendRetentionNotices } from "../services/retention.js";
 import {
 	applyPayment,
 	type BillingOutcome,
@@ -120,7 +122,8 @@ export function billingDailyRoutes(databaseUrl: string) {
 			}
 		}
 		const notices = await sendBillingNotices(databaseUrl);
-		return c.json({ checked, failed, notices });
+		const retention = await sendRetentionNotices(databaseUrl);
+		return c.json({ checked, failed, notices, retention });
 	});
 
 	return routes;

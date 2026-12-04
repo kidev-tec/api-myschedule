@@ -182,6 +182,8 @@ export const users = pgTable(
 			.notNull()
 			.unique()
 			.default(sql`gen_agenva_code('P-')`),
+		// 0044: consentimento LGPD p/ e-mails de reengajamento (inatividade).
+		retentionOptIn: boolean("retention_opt_in").notNull().default(false),
 		createdAt: timestamp("created_at", { withTimezone: true })
 			.notNull()
 			.defaultNow(),
@@ -808,6 +810,21 @@ export const billingNotices = pgTable(
 		sentAt: timestamp("sent_at", { withTimezone: true }).notNull().defaultNow(),
 	},
 	(t) => [primaryKey({ columns: [t.businessId, t.paidUntil, t.step] })],
+);
+
+/** 0044: carimbos de retenção já enviados (trial/inactive/churn). */
+export const retentionNotices = pgTable(
+	"retention_notices",
+	{
+		businessId: uuid("business_id")
+			.notNull()
+			.references(() => businesses.id, { onDelete: "cascade" }),
+		kind: varchar("kind", { length: 12 }).$type<"trial" | "inactive" | "churn">().notNull(),
+		ref: varchar("ref", { length: 10 }).notNull(),
+		step: integer("step").notNull(),
+		sentAt: timestamp("sent_at", { withTimezone: true }).notNull().defaultNow(),
+	},
+	(t) => [primaryKey({ columns: [t.businessId, t.kind, t.ref, t.step] })],
 );
 
 /** 0041: link de promoção avulsa, com plano e preço próprios. */

@@ -17,6 +17,7 @@ import { cors } from "hono/cors";
 import { type Db, getDb } from "../db/connection.js";
 import { billingPayments, businesses, users } from "../db/schema.js";
 import { effectiveStatus, GRACE_DAYS } from "../domain/access.js";
+import { SUBSCRIPTION_URL } from "../services/billing-notices.js";
 import { brDate, type Installment, type Plan } from "../domain/pricing.js";
 import { linkInstallments, type PromoLink } from "../domain/promo-link.js";
 import {
@@ -259,6 +260,8 @@ export function billingRoutes(databaseUrl: string) {
 			effectiveStatus(biz) === "past_due";
 		return c.json({
 			status: effectiveStatus(biz),
+			// 0044: fonte única de onde a assinatura é gerenciada (RF-R5)
+			subscription_url: SUBSCRIPTION_URL,
 			plan: biz.plan,
 			paid_until: biz.paidUntil?.toISOString() ?? null,
 			price_cents: biz.planPriceCents,
