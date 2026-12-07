@@ -27,6 +27,7 @@ vi.mock("firebase-admin/app", () => ({
 	getApps: vi.fn(() => [{} as never]),
 }));
 
+import { hashIp } from "../../src/domain/hash-ip.js";
 import { createAppActive } from "../setup/active-sync.js";
 
 const DATABASE_URL =
@@ -951,7 +952,8 @@ describe("fixes QA round 1 (F1, F2, F5, F7, F8)", () => {
 		const json = (await res.json()) as { id: string };
 		const audits = await sqlx`
 			SELECT ip FROM admin_audit_log WHERE target_id = ${json.id} AND what = 'ticket.create'`;
-		expect(audits[0]!.ip).toBe("203.0.113.9");
+		// RF-S2: hash one-way (mesmo clientIp XFF → primeiro IP) em vez de IP cru.
+		expect(audits[0]!.ip).toBe(hashIp("203.0.113.9"));
 	});
 
 	it("F7: page_size default do painel admin = 20 (SPEC)", async () => {

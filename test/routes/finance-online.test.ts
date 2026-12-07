@@ -149,7 +149,6 @@ async function approved(b: FinBase) {
 		(await req(b, "POST", "/v1/finance/online/account", ACTIVATE)).status,
 	).toBe(201);
 	await sql`UPDATE businesses SET asaas_sub_status = 'approved' WHERE id = ${b.businessId}`;
-	await sql`UPDATE clients SET cpf = '98765432100' WHERE id = ${b.clientId}`;
 }
 
 let slot = 0;
@@ -335,9 +334,10 @@ describe("RF-F13 — ativar recebimento online", () => {
 		};
 		const r1 = await req(b, "POST", "/v1/finance/online/account", ACTIVATE);
 		expect(r1.status).toBe(422);
+		// RF-S8: mensagem FIXA — o texto bruto do Asaas (com o e-mail) não vaza.
 		expect(await r1.json()).toEqual({
 			error:
-				'O e-mail x@y.com já está em uso. Informe outro e-mail no campo "E-mail da conta Asaas".',
+				'O e-mail informado não pôde ser usado no Asaas. Informe outro e-mail no campo "E-mail da conta Asaas".',
 			field: "email",
 		});
 		const bad = await req(b, "POST", "/v1/finance/online/account", {
@@ -356,7 +356,7 @@ describe("RF-F13 — ativar recebimento online", () => {
 		).toMatchObject({ email: "studio.ana@exemplo.com" });
 	});
 
-	it("erro do Asaas: validação vira 422 com a mensagem dele; outro vira 502", async () => {
+	it("RF-S8: erro do Asaas NUNCA vaza o texto bruto (allowlist/fallback; 502 fixo)", async () => {
 		const b = await setup();
 		asaas.failNext = {
 			status: 400,
@@ -364,11 +364,32 @@ describe("RF-F13 — ativar recebimento online", () => {
 		};
 		const r1 = await req(b, "POST", "/v1/finance/online/account", ACTIVATE);
 		expect(r1.status).toBe(422);
-		expect(await errorOf(r1)).toBe("CPF já cadastrado");
+		const msg1 = await errorOf(r1);
+		// prefixo desconhecido → fallback fixo, sem o texto do Asaas
+		expect(msg1).toBe(
+			"Não foi possível concluir a operação. Contate o suporte.",
+		);
+		expect(msg1).not.toContain("CPF já cadastrado");
+
 		asaas.failNext = { status: 403, body: { message: "Conta PF" } };
 		const r2 = await req(b, "POST", "/v1/finance/online/account", ACTIVATE);
 		expect(r2.status).toBe(502);
-		expect(await errorOf(r2)).toContain("Conta PF");
+		const msg2 = await errorOf(r2);
+		expect(msg2).toBe("O Asaas não respondeu. Tente de novo.");
+		expect(msg2).not.toContain("Conta PF");
+
+		// prefixo conhecido (customer) → mensagem fixa da allowlist
+		asaas.failNext = {
+			status: 400,
+			body: { errors: [{ description: "customer name is invalid" }] },
+		};
+		const r3 = await req(b, "POST", "/v1/finance/online/account", ACTIVATE);
+		expect(r3.status).toBe(422);
+		const msg3 = await errorOf(r3);
+		expect(msg3).toBe(
+			"Os dados da conta não puderam ser validados. Revise os dados e tente de novo.",
+		);
+		expect(msg3).not.toContain("customer name");
 	});
 
 	it("GET pendente consulta o Asaas com a chave da subconta e atualiza", async () => {
@@ -518,7 +539,6 @@ describe("RF-F13 — conectar conta Asaas existente (chave Agenva)", () => {
 		const b = await setup();
 		asaas.general = "APPROVED";
 		await connect(b, KEY);
-		await sql`UPDATE clients SET cpf = '98765432100' WHERE id = ${b.clientId}`;
 		const a = await appt(b, 5000, 3);
 		const { charge: ch } = await charge(b, { appointment_id: a });
 		asaas.calls = [];
@@ -620,9 +640,10 @@ describe("RF-F13 — cobrança por link", () => {
 		]);
 		expect(asaas.calls.every((c) => c.key.startsWith("subkey_"))).toBe(true);
 		expect(asaas.calls[1]?.body).toMatchObject({
-			cpfCnpj: "98765432100",
 			name: "Ana",
 		});
+		// RF-S1: CPF do cliente extinto — customer do Asaas sem cpfCnpj
+		expect(asaas.calls[1]?.body).not.toHaveProperty("cpfCnpj");
 		expect(asaas.calls[2]?.body).toMatchObject({
 			billingType: "UNDEFINED",
 			value: 70,
@@ -683,13 +704,11 @@ describe("RF-F13 — cobrança por link", () => {
 		);
 
 		await sql`UPDATE businesses SET asaas_sub_status = 'approved' WHERE id = ${b.businessId}`;
-		const r2 = await charge(b, { appointment_id: a });
-		expect(r2.r.status).toBe(422);
-		expect(await errorOf(r2.r)).toBe(
-			"Cadastre o CPF do cliente para cobrar online",
-		);
+		// RF-S1: sem CPF do cliente a cobrança CRIA normal (customer só com
+		// nome + externalReference) — o requisito de CPF foi extinto.
+		const r2 = await charge(b, { appointment_id: a, amount_cents: 500 });
+		expect(r2.r.status).toBe(201);
 
-		await sql`UPDATE clients SET cpf = '98765432100' WHERE id = ${b.clientId}`;
 		const free = await appt(b, 0);
 		expect(await errorOf((await charge(b, { appointment_id: free })).r)).toBe(
 			"Este agendamento não tem saldo a cobrar",
@@ -720,7 +739,12 @@ describe("RF-F13 — cobrança por link", () => {
 		};
 		const r3 = await charge(b, { appointment_id: a });
 		expect(r3.r.status).toBe(422);
-		expect(await errorOf(r3.r)).toBe("CPF do cliente inválido");
+		// RF-S8: texto bruto do Asaas NUNCA vai ao cliente (fallback fixo)
+		const msg3 = await errorOf(r3.r);
+		expect(msg3).toBe(
+			"Não foi possível concluir a operação. Contate o suporte.",
+		);
+		expect(msg3).not.toContain("CPF do cliente inválido");
 
 		setEnv(false);
 		expect((await charge(b, { appointment_id: a })).r.status).toBe(503);
