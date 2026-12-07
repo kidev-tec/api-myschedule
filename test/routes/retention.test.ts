@@ -320,7 +320,7 @@ describe("fail-close RF-R6/AC6: INTERNAL_KEY ausente + RESEND presente", () => {
 		const counts = await sendRetentionNotices(DATABASE_URL);
 		expect(counts.trial).toBe(1);
 		expect(sendEmailMock).toHaveBeenCalledTimes(1);
-		const payload = sendEmailMock.mock.calls[0][0] as { html: string };
+		const payload = sendEmailMock.mock.calls[0]?.[0] as { html: string };
 		expect(payload.html).not.toContain("email-pref");
 	});
 });
