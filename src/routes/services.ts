@@ -383,6 +383,8 @@ export function meRoutes(databaseUrl: string) {
 			timezone: biz.timezone,
 			subscription_status: effectiveStatus(biz),
 			trial_ends_at: biz.trialEndsAt,
+			// 0044: consentimento de e-mails de reengajamento (RF-R4)
+			retention_opt_in: me.retentionOptIn,
 			logo_url: biz.logoData ? `/v1/businesses/${biz.slug}/logo` : null,
 			theme_color: biz.themeColor,
 			buffer_min: biz.bufferMin,
@@ -544,6 +546,7 @@ export function meRoutes(databaseUrl: string) {
 			address?: unknown;
 			theme_color?: unknown;
 			buffer_min?: unknown;
+			retention_opt_in?: unknown;
 		} | null;
 		// PATCH parcial: cada campo é opcional, mas se vier tem que ser válido.
 		// (ensureProvisioned do app faz PATCH só com business_type; o
@@ -627,13 +630,25 @@ export function meRoutes(databaseUrl: string) {
 			}
 			bufferMin = body.buffer_min;
 		}
+		// 0044: consentimento de e-mails (RF-R4) — boolean estrito.
+		let retentionOptIn: boolean | undefined;
+		if (body?.retention_opt_in !== undefined) {
+			if (typeof body.retention_opt_in !== "boolean") {
+				return c.json(
+					{ error: "retention_opt_in deve ser verdadeiro ou falso" },
+					400,
+				);
+			}
+			retentionOptIn = body.retention_opt_in;
+		}
 		// PATCH sem nenhum campo conhecido (body null/quebrado/vazio) → 400.
 		if (
 			businessName === undefined &&
 			body?.business_type === undefined &&
 			addressUpdate === undefined &&
 			themeColor === undefined &&
-			bufferMin === undefined
+			bufferMin === undefined &&
+			retentionOptIn === undefined
 		) {
 			return c.json({ error: "nada para atualizar" }, 400);
 		}
@@ -695,16 +710,24 @@ export function meRoutes(databaseUrl: string) {
 				409,
 			);
 		}
-		await db
-			.update(businesses)
-			.set({
-				...(businessName !== undefined ? { name: businessName } : {}),
-				...(businessType ? { businessType } : {}),
-				...(addressUpdate ?? {}),
-				...(themeColor !== undefined ? { themeColor } : {}),
-				...(bufferMin !== undefined ? { bufferMin } : {}),
-			})
-			.where(eq(businesses.id, me.businessId));
+		const bizUpdate = {
+			...(businessName !== undefined ? { name: businessName } : {}),
+			...(businessType ? { businessType } : {}),
+			...(addressUpdate ?? {}),
+			...(themeColor !== undefined ? { themeColor } : {}),
+			...(bufferMin !== undefined ? { bufferMin } : {}),
+		};
+		// PATCH só com retention_opt_in → nada a mudar no business
+		if (Object.keys(bizUpdate).length > 0) {
+			await db
+				.update(businesses)
+				.set(bizUpdate)
+				.where(eq(businesses.id, me.businessId));
+		}
+		// 0044: consentimento mora no users (não no business)
+		if (retentionOptIn !== undefined) {
+			await db.update(users).set({ retentionOptIn }).where(eq(users.id, me.id));
+		}
 		return c.json({
 			ok: true,
 			business_name: businessName ?? null,
@@ -712,6 +735,7 @@ export function meRoutes(databaseUrl: string) {
 			address: addressUpdate ?? null,
 			theme_color: themeColor ?? null,
 			buffer_min: bufferMin ?? null,
+			retention_opt_in: retentionOptIn ?? null,
 		});
 	});
 
