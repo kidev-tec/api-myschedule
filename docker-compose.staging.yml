@@ -38,6 +38,8 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS_STAGING:?CORS_ORIGINS_STAGING obrigatória}
       FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:?obrigatória}
       FIREBASE_SERVICE_ACCOUNT_B64: ${FIREBASE_SERVICE_ACCOUNT_B64:-}
+      # RF-S2 (SPEC-seguranca-lgpd): salt do hash one-way de IP do audit log
+      IP_HASH_SALT: ${IP_HASH_SALT:?IP_HASH_SALT obrigatória — gere com openssl rand -hex 16}
     # Sem `ports:` para o host — Caddy alcança pela rede docker `proxy`
     networks:
       - proxy

@@ -12,6 +12,7 @@ import { type Context, Hono } from "hono";
 import { z } from "zod";
 import { type Db, getDb } from "../db/connection.js";
 import { promoLinks, promoLinkUses } from "../db/schema.js";
+import { hashIp } from "../domain/hash-ip.js";
 import { MIN_CENTS } from "../domain/pricing.js";
 import { newPromoCode, promoLinkStatus } from "../domain/promo-link.js";
 import { clientIp, type PlatformAdmin } from "../middleware/admin-guard.js";
@@ -172,7 +173,7 @@ export function adminPromoLinkRoutes(databaseUrl: string) {
 			targetType: "promo_link",
 			targetId: id,
 			metadata,
-			ip: clientIp(c),
+			ip: hashIp(clientIp(c)),
 		});
 	}
 

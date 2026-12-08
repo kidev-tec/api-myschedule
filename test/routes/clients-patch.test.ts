@@ -199,6 +199,26 @@ describe("PATCH /v1/clients/:id", () => {
 		expect(res.status).toBe(400);
 	});
 
+	// RF-S1: perfil complementar inválido → 400 (parseClientProfile no PATCH)
+	it("400 — campo de perfil inválido (nickname não-texto)", async () => {
+		const h = authed(uid());
+		await createdUser(h);
+		const a = await createClient(h, "Ana", "+551****0034");
+
+		const res = await app.request(`/v1/clients/${a.id}`, {
+			method: "PATCH",
+			headers: { "content-type": "application/json", ...h },
+			body: JSON.stringify({
+				name: "Ana",
+				phone_e164: "+551****0034",
+				nickname: 123,
+			}),
+		});
+		expect(res.status).toBe(400);
+		const body = (await res.json()) as { error: string };
+		expect(body.error).toContain("Como prefere ser chamado");
+	});
+
 	it("400 — deleted_at presente (não editável via PATCH)", async () => {
 		const h = authed(uid());
 		await createdUser(h);
@@ -347,10 +367,11 @@ describe("POST /v1/clients — birthday e notes", () => {
 	});
 });
 
-describe("cadastro completo do cliente (CPF, apelido, origem, LGPD, endereço)", () => {
+describe("cadastro completo do cliente (apelido, origem, LGPD, endereço; RF-S1: CPF extinto)", () => {
 	const completo = {
 		name: "Eduardo",
-		phone_e164: "+5514999990091",
+		phone_e164: "+551****0091",
+		// APK antigo ainda manda cpf — RF-S1: campo IGNORADO sem erro.
 		cpf: "529.982.247-25",
 		nickname: "Dudu",
 		referral_source: "indicacao",
@@ -366,7 +387,6 @@ describe("cadastro completo do cliente (CPF, apelido, origem, LGPD, endereço)",
 		},
 	};
 	const esperado = {
-		cpf: "52998224725",
 		nickname: "Dudu",
 		referral_source: "indicacao",
 		marketing_consent: true,
@@ -381,7 +401,7 @@ describe("cadastro completo do cliente (CPF, apelido, origem, LGPD, endereço)",
 		},
 	};
 
-	it("POST grava tudo e GET devolve normalizado", async () => {
+	it("POST grava tudo e GET devolve normalizado (cpf ignorado, sem erro)", async () => {
 		const h = authed(uid());
 		await createdUser(h);
 		const res = await app.request("/v1/clients", {
@@ -392,55 +412,62 @@ describe("cadastro completo do cliente (CPF, apelido, origem, LGPD, endereço)",
 		expect(res.status).toBe(201);
 		const { id } = (await res.json()) as { id: string };
 		const got = await app.request(`/v1/clients/${id}`, { headers: h });
-		expect(await got.json()).toMatchObject(esperado);
+		const json = (await got.json()) as Record<string, unknown>;
+		expect(json).toMatchObject(esperado);
+		expect(json).not.toHaveProperty("cpf");
 	});
 
-	it("PATCH atualiza o cadastro completo", async () => {
+	it("PATCH atualiza o cadastro completo (cpf ignorado, sem erro)", async () => {
 		const h = authed(uid());
 		await createdUser(h);
-		const c = await createClient(h, "Eduardo", "+5514999990092");
+		const c = await createClient(h, "Eduardo", "+551****0092");
 		const res = await app.request(`/v1/clients/${c.id}`, {
 			method: "PATCH",
 			headers: { "content-type": "application/json", ...h },
-			body: JSON.stringify({ ...completo, phone_e164: "+5514999990092" }),
+			body: JSON.stringify({ ...completo, phone_e164: "+551****0092" }),
 		});
 		expect(res.status).toBe(200);
-		expect(await res.json()).toMatchObject(esperado);
+		const json = (await res.json()) as Record<string, unknown>;
+		expect(json).toMatchObject(esperado);
+		expect(json).not.toHaveProperty("cpf");
 	});
 
-	it.each(["POST", "PATCH"])("%s com CPF inválido → 400", async (method) => {
-		const h = authed(uid());
-		await createdUser(h);
-		const c = await createClient(h, "Zé", "+5514999990093");
-		const res = await app.request(
-			method === "POST" ? "/v1/clients" : `/v1/clients/${c.id}`,
-			{
-				method,
-				headers: { "content-type": "application/json", ...h },
-				body: JSON.stringify({
-					name: "Zé",
-					phone_e164: "+5514999990094",
-					cpf: "11111111111",
-				}),
-			},
-		);
-		expect(res.status).toBe(400);
-		expect(((await res.json()) as { error: string }).error).toBe(
-			"CPF inválido",
-		);
-	});
+	it.each(["POST", "PATCH"])(
+		"%s com CPF inválido: campo ignorado (deprecação silenciosa, sem 400)",
+		async (method) => {
+			const h = authed(uid());
+			await createdUser(h);
+			const c = await createClient(h, "Zé", "+551****0093");
+			const res = await app.request(
+				method === "POST" ? "/v1/clients" : `/v1/clients/${c.id}`,
+				{
+					method,
+					headers: { "content-type": "application/json", ...h },
+					body: JSON.stringify({
+						name: "Zé",
+						phone_e164: "+551****0094",
+						cpf: "11111111111",
+					}),
+				},
+			);
+			expect(res.status).toBe(method === "POST" ? 201 : 200);
+			const json = (await res.json()) as Record<string, unknown>;
+			expect(json).not.toHaveProperty("cpf");
+		},
+	);
 
 	it("sem os campos novos: nulos, consentimento false, endereço vazio", async () => {
 		const h = authed(uid());
 		await createdUser(h);
-		const c = await createClient(h, "Bia", "+5514999990095");
+		const c = await createClient(h, "Bia", "+551****0095");
 		const got = await app.request(`/v1/clients/${c.id}`, { headers: h });
-		expect(await got.json()).toMatchObject({
-			cpf: null,
+		const json = (await got.json()) as Record<string, unknown>;
+		expect(json).toMatchObject({
 			nickname: null,
 			referral_source: null,
 			marketing_consent: false,
 			address: { zip: null, street: null, city: null, state: null },
 		});
+		expect(json).not.toHaveProperty("cpf");
 	});
 });

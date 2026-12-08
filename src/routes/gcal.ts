@@ -14,6 +14,7 @@
  */
 
 import { eq } from "drizzle-orm";
+import type { Context } from "hono";
 import { Hono } from "hono";
 import { getDb } from "../db/connection.js";
 import { businesses, users } from "../db/schema.js";
@@ -37,8 +38,29 @@ export function gcalRoutes(databaseUrl: string) {
 	const db = getDb(databaseUrl);
 	const routes = new Hono<AppEnv>();
 
+	// RF-S7 (SPEC-seguranca-lgpd, ADR-3): fail-closed no padrão da casa
+	// (igual Asaas sem ASAAS_API_KEY). Produção sem GCAL_ENC_KEY → o refresh
+	// token seria gravado em plaintext → 503 nas rotas do fluxo OAuth.
+	// Boot log ERROR UMA vez (a factory roda 1x por processo).
+	const gcalEncMissing =
+		process.env.NODE_ENV === "production" && !process.env.GCAL_ENC_KEY;
+	if (gcalEncMissing) {
+		console.error(
+			"[gcal] FALHA DE CONFIGURAÇÃO: NODE_ENV=production sem GCAL_ENC_KEY — /v1/gcal/* responde 503 (fail-closed). Configure a chave e redeploye.",
+		);
+	}
+	const failClosed = (c: Context<AppEnv>) =>
+		c.json(
+			{
+				error:
+					"Conexão com o Google Calendar temporariamente indisponível. Contate o suporte.",
+			},
+			503,
+		);
+
 	// 1) URL de consentimento (authed)
 	routes.get("/gcal/auth-url", (c) => {
+		if (gcalEncMissing) return failClosed(c);
 		const uid = c.get("authUser").uid;
 		const url = new URL(GCAL_AUTH);
 		url.searchParams.set("client_id", env("GCAL_CLIENT_ID"));
@@ -53,6 +75,7 @@ export function gcalRoutes(databaseUrl: string) {
 
 	// 2) callback do Google (sem auth — o state carrega o uid)
 	routes.get("/gcal/callback", async (c) => {
+		if (gcalEncMissing) return failClosed(c);
 		const code = c.req.query("code");
 		const uid = c.req.query("state");
 		if (!code || !uid) {

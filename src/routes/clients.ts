@@ -3,7 +3,7 @@
  *
  * Contrato do app (clients_page, client_form_page, booking_wizard):
  * - GET  /clients → [{ id, name, phone_e164, email }]
- * - POST /clients { name, phone_e164, email?, birthday?, notes?, cpf?, nickname?,
+ * - POST /clients { name, phone_e164, email?, birthday?, notes?, nickname?,
  *   referral_source?, marketing_consent?, address? } → cria
  * - GET  /clients/:id
  * - PATCH /clients/:id { name, phone_e164, email?, birthday?, notes? } → edita
@@ -51,7 +51,7 @@ function serialize(r: typeof clients.$inferSelect) {
 		email: r.email,
 		birthday: r.birthday,
 		notes: r.notes,
-		cpf: r.cpf,
+		// RF-S1: cpf removido (SPEC-seguranca-lgpd)
 		nickname: r.nickname,
 		referral_source: r.referralSource,
 		marketing_consent: r.marketingConsent,
