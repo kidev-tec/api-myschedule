@@ -24,6 +24,7 @@ import { billingRoutes } from "./routes/billing.js";
 import { billingDailyRoutes } from "./routes/billing-daily.js";
 import { clientsRoutes } from "./routes/clients.js";
 import { docsRoutes } from "./routes/docs.js";
+import { emailPrefRoutes } from "./routes/email-pref.js";
 import { financeRoutes } from "./routes/finance.js";
 import { financeCashRoutes } from "./routes/finance-cash.js";
 import { financeCashflowRoutes } from "./routes/finance-cashflow.js";
@@ -186,6 +187,8 @@ export function createApp(opts: {
 	app.route("/v1", logoRoutes(opts.databaseUrl));
 	app.route("/v1", internalRoutes(opts.databaseUrl));
 	app.route("/v1", billingDailyRoutes(opts.databaseUrl));
+	// 0044: unsubscribe 1-click (público — /v1/p/ já está no guard)
+	app.route("/v1", emailPrefRoutes(opts.databaseUrl));
 	app.route("/v1", schoolRoutes(opts.databaseUrl));
 
 	// Billing Asaas (RF-14) — checkout authed, ISENTO do gate de escrita
