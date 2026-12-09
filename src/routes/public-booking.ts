@@ -40,7 +40,11 @@ import {
 } from "../db/schema.js";
 import { overlaps } from "../domain/booking.js";
 import { verifyConfirmationToken } from "../domain/confirmation-token.js";
-import { occupiedEnd } from "../domain/duration.js";
+import {
+	isWithinWorkingHours,
+	occupiedEnd,
+	type WorkingHour,
+} from "../domain/duration.js";
 import { phoneDigitsBr, phoneMatchKeys } from "../domain/phone-br.js";
 import { proLabel } from "../domain/pro-label.js";
 import { kitItemsFor, resolveCombo } from "../domain/service-kits.js";
@@ -318,6 +322,46 @@ export function publicBookingRoutes(databaseUrl: string) {
 		const bufferMin = loaded.biz.bufferMin;
 		const busyUntil = occupiedEnd(end, bufferMin);
 
+		// DATA-01 (SPEC-booking-concorrencia v1.0.0): paridade GET↔POST —
+		// jornada e bloqueios aplicados também na ESCRITA, não só na
+		// disponibilidade. Sem WH configurada o pro legado continua aceito
+		// (contrato existente); com WH, fora da jornada → 400.
+		const whRows = (await db
+			.select({
+				weekday: workingHours.weekday,
+				startTime: workingHours.startTime,
+				endTime: workingHours.endTime,
+			})
+			.from(workingHours)
+			.where(eq(workingHours.userId, loaded.pro.id))) as WorkingHour[];
+		if (
+			whRows.length > 0 &&
+			!isWithinWorkingHours(start, end, whRows, loaded.biz.timezone)
+		) {
+			return c.json(
+				{ error: "horário fora da jornada de atendimento deste profissional" },
+				400,
+			);
+		}
+
+		// F3 (mesma semântica do CRUD autenticado): time-off do pro conflita.
+		const timeOffRows = await db
+			.select({
+				startsAt: timeOffsTable.startsAt,
+				endsAt: timeOffsTable.endsAt,
+			})
+			.from(timeOffsTable)
+			.where(
+				and(
+					eq(timeOffsTable.userId, loaded.pro.id),
+					lt(timeOffsTable.startsAt, end),
+					gt(timeOffsTable.endsAt, start),
+				),
+			);
+		if (timeOffRows.length > 0) {
+			return c.json({ error: "esse horário está bloqueado na agenda" }, 409);
+		}
+
 		// conflito (mesma semântica do CRUD autenticado): [início, fim + folga)
 		const existing = await db
 			.select({
@@ -383,24 +427,46 @@ export function publicBookingRoutes(databaseUrl: string) {
 			if (!client) return c.json({ error: "falha ao registrar cliente" }, 500);
 		}
 
-		const [created] = await db
-			.insert(appointments)
-			.values({
-				businessId: loaded.biz.id,
-				clientId: client.id,
-				serviceId: svc.id,
-				userId: loaded.pro.id,
-				startsAt: start,
-				endsAt: end,
-				bufferMin,
-				status: "pending",
-				source: "public_link",
-				// 0026: veio pelo link de um agregador
-				aggregatorBusinessId: loaded.aggregator?.id ?? null,
-				// 0027: snapshot do preço do serviço (módulo de finanças)
-				priceCents: servicePriceSql(svc.id, loaded.biz.id),
-			})
-			.returning();
+		// DATA-01: corrida de concorrência — o SELECT acima não é atômico com o
+		// INSERT; se outro POST (ou o app autenticado) comitar o mesmo slot na
+		// janela, a exclusion constraint do banco (23P01) é a última linha de
+		// defesa. Sem este catch o cliente do salão recebe 500. 40P01 = deadlock
+		// de duas transações no mesmo slot → também 409 (mesma defesa do CRUD
+		// autenticado, src/routes/appointments.ts).
+		const pgErrorCode = (err: unknown): string | undefined => {
+			// Drizzle embrulha erros do postgres.js (cause original)
+			const e = err as { code?: string; cause?: { code?: string } };
+			return e.code ?? e.cause?.code;
+		};
+		let created: typeof appointments.$inferSelect | undefined;
+		try {
+			[created] = await db
+				.insert(appointments)
+				.values({
+					businessId: loaded.biz.id,
+					clientId: client.id,
+					serviceId: svc.id,
+					userId: loaded.pro.id,
+					startsAt: start,
+					endsAt: end,
+					bufferMin,
+					status: "pending",
+					source: "public_link",
+					// 0026: veio pelo link de um agregador
+					aggregatorBusinessId: loaded.aggregator?.id ?? null,
+					// 0027: snapshot do preço do serviço (módulo de finanças)
+					priceCents: servicePriceSql(svc.id, loaded.biz.id),
+				})
+				.returning();
+		} catch (err) {
+			const code = pgErrorCode(err);
+			if (code === "23P01" || code === "40P01") {
+				// mesma mensagem do 409 do SELECT — a página pública já recarrega
+				// os slots quando recebe 409
+				return c.json({ error: "esse horário acabou de ser ocupado" }, 409);
+			}
+			throw err;
+		}
 
 		/* v8 ignore next 2 -- .returning() de insert válido nunca retorna vazio */
 		if (!created) return c.json({ error: "falha ao criar agendamento" }, 500);

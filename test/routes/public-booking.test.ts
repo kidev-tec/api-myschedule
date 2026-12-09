@@ -173,9 +173,13 @@ describe("RF-07: link público de agendamento", () => {
 		expect(infoJson.services.some((s) => s.id === svc.id)).toBe(true);
 		expect(infoJson.working_hours.length).toBeGreaterThan(0);
 
-		// ---- book público (09:00 de amanhã, horário comercial)
+		// ---- book público (09:00 de amanhã BRT, horário comercial)
+		// DATA-01: o book valida working hours no fuso do business
+		// (America/Sao_Paulo, UTC-3). Fixtures devem montar instantes em
+		// horário comercial BRT independente do fuso do runner (CI = UTC):
+		// 12:00Z = 09:00 BRT, mesmo weekday da janela configurada acima.
 		const start = new Date(tomorrow);
-		start.setHours(9, 0, 0, 0);
+		start.setUTCHours(12, 0, 0, 0);
 		const bookRes = await app.request(`/p/${slug}/book`, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
@@ -219,8 +223,9 @@ describe("RF-07: link público de agendamento", () => {
 		expect(conflict.status).toBe(409);
 
 		// ---- find-or-create: mesmo telefone, outro horário → NÃO duplica client
+		// DATA-01: 10:00 BRT = 13:00Z (mesma janela de working hours do dia)
 		const start2 = new Date(tomorrow);
-		start2.setHours(10, 0, 0, 0);
+		start2.setUTCHours(13, 0, 0, 0);
 		const book2 = await app.request(`/p/${slug}/book`, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
