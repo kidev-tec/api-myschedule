@@ -102,9 +102,11 @@ describe("RF-08: Google Calendar", () => {
 	it("callback: sem code → 400; state desconhecido → 400 (SEC-01)", async () => {
 		expect((await app.request("/v1/gcal/callback")).status).toBe(400);
 		expect(
-			(await app.request(
-				"/v1/gcal/callback?code=x&state=state-fantasma-nao-existe",
-			)).status,
+			(
+				await app.request(
+					"/v1/gcal/callback?code=x&state=state-fantasma-nao-existe",
+				)
+			).status,
 		).toBe(400);
 	});
 
@@ -173,10 +175,13 @@ describe("RF-08: Google Calendar", () => {
 		fetchMock.mockResolvedValueOnce(
 			Response.json({ refresh_token: "RT-ATACANTE", access_token: "AT" }),
 		);
-		const res = await app.request(`/v1/gcal/callback?code=do-atacante&state=${uid}`);
+		const res = await app.request(
+			`/v1/gcal/callback?code=do-atacante&state=${uid}`,
+		);
 		expect(res.status).toBe(400);
 		// nenhum refresh token pode ter sido gravado
-		const rows = await sql`select gcal_refresh_token from businesses where name = 'Pro GCal Forge'`;
+		const rows =
+			await sql`select gcal_refresh_token from businesses where name = 'Pro GCal Forge'`;
 		expect(rows[0]?.gcal_refresh_token).toBeNull();
 	});
 

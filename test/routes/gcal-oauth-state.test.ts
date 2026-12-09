@@ -89,7 +89,8 @@ describe("SEC-01: state OAuth uso único + TTL + vinculado ao usuário", () => {
 		)[0];
 		const me = (await sql`SELECT id FROM users WHERE firebase_uid = ${uid}`)[0];
 		expect(row?.user_id).toBe(me?.id); // vinculado ao usuário
-		const ttlMs = new Date(row!.expires_at).getTime() - Date.now();
+		if (!row) throw new Error("state não persistiu");
+		const ttlMs = new Date(row.expires_at).getTime() - Date.now();
 		expect(ttlMs).toBeGreaterThan(0);
 		expect(ttlMs).toBeLessThanOrEqual(10 * 60 * 1000); // TTL ≤ 10 min
 	});
@@ -99,9 +100,12 @@ describe("SEC-01: state OAuth uso único + TTL + vinculado ao usuário", () => {
 		fetchMock.mockResolvedValueOnce(
 			Response.json({ refresh_token: "RT-FORJADO" }),
 		);
-		const res = await app.request(`/v1/gcal/callback?code=code-atacante&state=${uid}`);
+		const res = await app.request(
+			`/v1/gcal/callback?code=code-atacante&state=${uid}`,
+		);
 		expect(res.status).toBe(400);
-		const rows = await sql`SELECT gcal_refresh_token FROM businesses WHERE name = 'Pro SEC01 Forjado'`;
+		const rows =
+			await sql`SELECT gcal_refresh_token FROM businesses WHERE name = 'Pro SEC01 Forjado'`;
 		expect(rows[0]?.gcal_refresh_token).toBeNull(); // nada gravado
 	});
 
@@ -117,8 +121,10 @@ describe("SEC-01: state OAuth uso único + TTL + vinculado ao usuário", () => {
 			`/v1/gcal/callback?code=bom&state=${encodeURIComponent(state)}&uid_fantasma=${outroUid}`,
 		);
 		expect(res.status).toBe(200);
-		const dono = await sql`SELECT gcal_refresh_token FROM businesses WHERE name = 'Pro SEC01 Dono'`;
-		const outro = await sql`SELECT gcal_refresh_token FROM businesses WHERE name = 'Pro SEC01 Outro'`;
+		const dono =
+			await sql`SELECT gcal_refresh_token FROM businesses WHERE name = 'Pro SEC01 Dono'`;
+		const outro =
+			await sql`SELECT gcal_refresh_token FROM businesses WHERE name = 'Pro SEC01 Outro'`;
 		expect(dono[0]?.gcal_refresh_token).toBeTruthy(); // criptografado, não literal
 		expect(dono[0]?.gcal_refresh_token).not.toBe("RT-DONO"); // cifrado em repouso
 		expect(outro[0]?.gcal_refresh_token).toBeNull(); // dono ≠ outro
@@ -141,7 +147,8 @@ describe("SEC-01: state OAuth uso único + TTL + vinculado ao usuário", () => {
 			`/v1/gcal/callback?code=code-2&state=${encodeURIComponent(state)}`,
 		);
 		expect(second.status).toBe(400); // uso único
-		const rows = await sql`SELECT gcal_refresh_token, gcal_connected_at FROM businesses WHERE name = 'Pro SEC01 Replay'`;
+		const rows =
+			await sql`SELECT gcal_refresh_token, gcal_connected_at FROM businesses WHERE name = 'Pro SEC01 Replay'`;
 		expect(rows[0]?.gcal_refresh_token).not.toBe("RT-SEGUNDA");
 	});
 
@@ -156,7 +163,61 @@ describe("SEC-01: state OAuth uso único + TTL + vinculado ao usuário", () => {
 			`/v1/gcal/callback?code=bom&state=${encodeURIComponent(state)}`,
 		);
 		expect(res.status).toBe(400);
-		const rows = await sql`SELECT gcal_refresh_token FROM businesses WHERE name = 'Pro SEC01 Expira'`;
+		const rows =
+			await sql`SELECT gcal_refresh_token FROM businesses WHERE name = 'Pro SEC01 Expira'`;
 		expect(rows[0]?.gcal_refresh_token).toBeNull();
+	});
+
+	// F1 (review #113): linha 75 de gcal.ts — token válido, usuário inexistente
+	it("auth-url com token válido mas usuário inexistente → 404", async () => {
+		const fantasma = `gcal-sec01-fantasma-${randomUUID().slice(0, 8)}`;
+		acceptedUids.set(fantasma, "Fantasma");
+		const res = await app.request("/v1/gcal/auth-url", {
+			headers: authed(fantasma),
+		});
+		expect(res.status).toBe(404);
+	});
+
+	// F1 (review #113): linha 140 de gcal.ts — dono do state deletado
+	it("callback com state válido cujo dono foi deletado → 404, nada gravado", async () => {
+		const { uid, h } = await setupUser("Pro SEC01 Dono Morto");
+		const state = await mintState(h);
+		// simula a corrida real: dono é deletado ENTRE o claim e o lookup
+		// (trigger dispara no UPDATE do claim; FK cascade remove o state
+		// depois do RETURNING — ownerId já capturado)
+		await sql`CREATE OR REPLACE FUNCTION sec01_kill_owner() RETURNS trigger AS $fn$ BEGIN DELETE FROM users WHERE id = NEW.user_id; RETURN NEW; END $fn$ LANGUAGE plpgsql`;
+		await sql`DROP TRIGGER IF EXISTS sec01_kill ON gcal_oauth_states`;
+		await sql`CREATE TRIGGER sec01_kill AFTER UPDATE ON gcal_oauth_states FOR EACH ROW WHEN (NEW.used_at IS NOT NULL AND OLD.used_at IS NULL) EXECUTE FUNCTION sec01_kill_owner()`;
+		fetchMock.mockResolvedValueOnce(
+			Response.json({ refresh_token: "RT-FANTASMA" }),
+		);
+		const res = await app.request(
+			`/v1/gcal/callback?code=orfao&state=${encodeURIComponent(state)}`,
+		);
+		expect(res.status).toBe(404); // rota NUNCA grava: dono sumiu antes da troca
+		await sql`DROP TRIGGER sec01_kill ON gcal_oauth_states`;
+		await sql`DROP FUNCTION sec01_kill_owner()`;
+	});
+
+	// F3 (review #113): corrida real — N callbacks simultâneos, 1 vencedor
+	it("concorrência: 5 callbacks simultâneos com o mesmo state → exatamente 1×200", async () => {
+		const { h } = await setupUser("Pro SEC01 Corrida");
+		const state = await mintState(h);
+		fetchMock.mockReset();
+		fetchMock.mockImplementation(async () =>
+			Response.json({ refresh_token: "RT-CORRIDA" }),
+		);
+		const resps = await Promise.all(
+			[1, 2, 3, 4, 5].map((i) =>
+				app.request(
+					`/v1/gcal/callback?code=corr-${i}&state=${encodeURIComponent(state)}`,
+				),
+			),
+		);
+		const ok = resps.filter((r) => r.status === 200);
+		expect(ok.length).toBe(1);
+		const rows =
+			await sql`SELECT gcal_refresh_token FROM businesses WHERE name = 'Pro SEC01 Corrida'`;
+		expect(rows[0]?.gcal_refresh_token).toBe("RT-CORRIDA");
 	});
 });
