@@ -57,6 +57,15 @@ async function setupUser(name: string) {
 	return { uid, h: authed(uid), slug: body.business?.slug ?? "" };
 }
 
+/** SEC-01: auth-url devolve URL com state aleatório de uso único */
+async function mintState(h: Record<string, string>): Promise<string> {
+	process.env.GCAL_CLIENT_ID = "gcal-client-teste";
+	const res = await app.request("/v1/gcal/auth-url", { headers: h });
+	expect(res.status).toBe(200);
+	const { url } = (await res.json()) as { url: string };
+	return new URL(url).searchParams.get("state") ?? "";
+}
+
 afterAll(async () => {
 	await sql`DELETE FROM appointments WHERE business_id IN (SELECT id FROM businesses WHERE name LIKE 'Pro GCal%')`;
 	await sql`DELETE FROM clients WHERE business_id IN (SELECT id FROM businesses WHERE name LIKE 'Pro GCal%')`;
@@ -68,7 +77,7 @@ afterAll(async () => {
 });
 
 describe("RF-08: Google Calendar", () => {
-	it("GET /v1/gcal/auth-url → URL de consent com state=uid", async () => {
+	it("GET /v1/gcal/auth-url → URL de consent com state aleatório opaco (SEC-01)", async () => {
 		process.env.GCAL_CLIENT_ID = "gcal-client-teste";
 		const { uid, h } = await setupUser("Pro GCal URL");
 		const res = await app.request("/v1/gcal/auth-url", { headers: h });
@@ -80,32 +89,45 @@ describe("RF-08: Google Calendar", () => {
 		);
 		expect(u.searchParams.get("response_type")).toBe("code");
 		expect(u.searchParams.get("access_type")).toBe("offline");
-		expect(u.searchParams.get("state")).toBe(uid);
+		const state = u.searchParams.get("state") ?? "";
+		expect(state).not.toBe(uid); // opaco: não vaza o uid
+		expect(state.length).toBeGreaterThanOrEqual(43); // 32 bytes base64url
 		expect(u.searchParams.get("scope")).toContain("calendar");
 		expect(u.searchParams.get("client_id")).toBe("gcal-client-teste");
+		// aleatório por chamada
+		const state2 = await mintState(h);
+		expect(state2).not.toBe(state);
 	});
 
-	it("callback: sem code → 400; uid desconhecido → 404", async () => {
+	it("callback: sem code → 400; state desconhecido → 400 (SEC-01)", async () => {
 		expect((await app.request("/v1/gcal/callback")).status).toBe(400);
 		expect(
-			(await app.request("/v1/gcal/callback?code=x&state=uid-fantasma")).status,
-		).toBe(404);
+			(await app.request(
+				"/v1/gcal/callback?code=x&state=state-fantasma-nao-existe",
+			)).status,
+		).toBe(400);
 	});
 
 	it("callback: Google recusa code → 502", async () => {
-		const { uid } = await setupUser("Pro GCal 502");
+		const { h } = await setupUser("Pro GCal 502");
+		const state = await mintState(h);
 		fetchMock.mockResolvedValueOnce(new Response("denied", { status: 400 }));
-		const res = await app.request(`/v1/gcal/callback?code=ruim&state=${uid}`);
+		const res = await app.request(
+			`/v1/gcal/callback?code=ruim&state=${encodeURIComponent(state)}`,
+		);
 		expect(res.status).toBe(502);
 	});
 
 	it("callback sucesso → refresh_token salvo; status connected; disconnect limpa", async () => {
-		const { uid, h } = await setupUser("Pro GCal OK");
+		const { h } = await setupUser("Pro GCal OK");
+		const state = await mintState(h);
 		fetchMock.mockResolvedValueOnce(
 			Response.json({ refresh_token: "RT-123", access_token: "AT" }),
 		);
 
-		const res = await app.request(`/v1/gcal/callback?code=bom&state=${uid}`);
+		const res = await app.request(
+			`/v1/gcal/callback?code=bom&state=${encodeURIComponent(state)}`,
+		);
 		expect(res.status).toBe(200);
 		expect(await res.text()).toContain("conectado");
 
@@ -137,12 +159,25 @@ describe("RF-08: Google Calendar", () => {
 	});
 
 	it("callback sem refresh_token (Google não deu) → 400 com instrução", async () => {
-		const { uid } = await setupUser("Pro GCal SemRT");
+		const { h } = await setupUser("Pro GCal SemRT");
+		const state = await mintState(h);
 		fetchMock.mockResolvedValueOnce(Response.json({ access_token: "AT" }));
 		const res = await app.request(
-			`/v1/gcal/callback?code=sem-refresh&state=${uid}`,
+			`/v1/gcal/callback?code=sem-refresh&state=${encodeURIComponent(state)}`,
 		);
 		expect(res.status).toBe(400);
+	});
+
+	it("RED SEC-01: callback com state forjado (uid conhecido, sem auth-url) deve ser rejeitado", async () => {
+		const { uid } = await setupUser("Pro GCal Forge");
+		fetchMock.mockResolvedValueOnce(
+			Response.json({ refresh_token: "RT-ATACANTE", access_token: "AT" }),
+		);
+		const res = await app.request(`/v1/gcal/callback?code=do-atacante&state=${uid}`);
+		expect(res.status).toBe(400);
+		// nenhum refresh token pode ter sido gravado
+		const rows = await sql`select gcal_refresh_token from businesses where name = 'Pro GCal Forge'`;
+		expect(rows[0]?.gcal_refresh_token).toBeNull();
 	});
 
 	it("mirrorToCalendar: sem refresh_token → no-op (não lança)", async () => {

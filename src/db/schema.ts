@@ -875,3 +875,18 @@ export const promoLinkUses = pgTable(
 	},
 	(t) => [primaryKey({ columns: [t.linkId, t.businessId] })],
 );
+
+/** 0048 — SEC-01: state OAuth GCAL de uso único.
+ * sha256 do state como PK (vazamento do banco não permite forjar); TTL de
+ * 10 min; `used_at` marca consumo único atômico. */
+export const gcalOAuthStates = pgTable("gcal_oauth_states", {
+	stateHash: text("state_hash").primaryKey(),
+	userId: uuid("user_id")
+		.notNull()
+		.references(() => users.id, { onDelete: "cascade" }),
+	expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+	usedAt: timestamp("used_at", { withTimezone: true }),
+	createdAt: timestamp("created_at", { withTimezone: true })
+		.notNull()
+		.defaultNow(),
+});

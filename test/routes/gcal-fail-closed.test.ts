@@ -84,6 +84,12 @@ describe("RF-S7: GCAL fail-closed em produção sem GCAL_ENC_KEY", () => {
 
 		try {
 			const uid = `gcal-ok-${Date.now()}`;
+			// SEC-01: auth-url agora resolve o usuário (dono do state) — sinc primeiro
+			await app.request("/v1/auth/sync", {
+				method: "POST",
+				headers: { "content-type": "application/json", ...authed(uid) },
+				body: JSON.stringify({ name: `Pro GCal OK FC ${Date.now()}` }),
+			});
 			const res = await app.request("/v1/gcal/auth-url", {
 				headers: authed(uid),
 			});
