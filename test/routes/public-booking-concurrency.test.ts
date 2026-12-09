@@ -21,7 +21,11 @@ vi.mock("firebase-admin/app", () => ({
 	getApps: vi.fn(() => [{} as never]),
 }));
 
-import { pgErrorCode, resetRateLimit } from "../../src/routes/public-booking.js";
+import {
+	pgErrorCode,
+	resetRateLimit,
+} from "../../src/routes/public-booking.js";
+import { spAt, spWeekday, spYmd } from "../setup/sp-time.js";
 import { createAppActive } from "../setup/active-sync.js";
 
 const DATABASE_URL =
@@ -83,90 +87,86 @@ afterAll(async () => {
 });
 
 describe("DATA-01: POST /p/:slug/book — concorrência + paridade de validação", () => {
-	it(
-		"corrida: 2 POSTs simultâneos no mesmo slot → exatamente 201 + 409 (nunca 500)",
-		async () => {
-			const uid = `pub-race-a-${Date.now()}`;
-			const slug = await syncUser(uid, "Pro Race");
-			const h = authed(uid);
-			const svcRes = await app.request("/v1/services", {
-				method: "POST",
-				headers: { "content-type": "application/json", ...h },
-				body: JSON.stringify({
-					name: "Corrida",
-					duration_min: 30,
-					price_cents: 5000,
-				}),
-			});
-			const svc = (await svcRes.json()) as { id: string };
+	it("corrida: 2 POSTs simultâneos no mesmo slot → exatamente 201 + 409 (nunca 500)", async () => {
+		const uid = `pub-race-a-${Date.now()}`;
+		const slug = await syncUser(uid, "Pro Race");
+		const h = authed(uid);
+		const svcRes = await app.request("/v1/services", {
+			method: "POST",
+			headers: { "content-type": "application/json", ...h },
+			body: JSON.stringify({
+				name: "Corrida",
+				duration_min: 30,
+				price_cents: 5000,
+			}),
+		});
+		const svc = (await svcRes.json()) as { id: string };
 
-			const tomorrow = new Date(Date.now() + 86_400_000);
-			await app.request("/v1/working-hours", {
-				method: "PUT",
-				headers: { "content-type": "application/json", ...h },
-				body: JSON.stringify({
-					slots: [
-						{
-							weekday: tomorrow.getDay(),
-							start_minute: 8 * 60,
-							end_minute: 18 * 60,
-						},
-					],
-				}),
-			});
+		// DATA-01: slot em wall-clock SP (ver test/setup/sp-time.ts) — CI roda em UTC
+		const ymd = spYmd(new Date(Date.now() + 86_400_000));
+		await app.request("/v1/working-hours", {
+			method: "PUT",
+			headers: { "content-type": "application/json", ...h },
+			body: JSON.stringify({
+				slots: [
+					{
+						weekday: spWeekday(ymd),
+						start_minute: 8 * 60,
+						end_minute: 18 * 60,
+					},
+				],
+			}),
+		});
 
-			const slot = new Date(tomorrow);
-			slot.setHours(9, 0, 0, 0);
+		const slot = spAt(ymd, 9);
 
-			// Janela de corrida determinística: trigger de TESTE atrasa o INSERT
-			// 300ms (BEFORE trigger roda ANTES do check do EXCLUDE gist). Assim os
-			// dois SELECTs de overlap enxergam o slot livre e a arbitration final
-			// é do constraint — exatamente o cenário auditado (R3, 23P01).
-			await sql`CREATE OR REPLACE FUNCTION race_slow_insert() RETURNS trigger AS $$
+		// Janela de corrida determinística: trigger de TESTE atrasa o INSERT
+		// 300ms (BEFORE trigger roda ANTES do check do EXCLUDE gist). Assim os
+		// dois SELECTs de overlap enxergam o slot livre e a arbitration final
+		// é do constraint — exatamente o cenário auditado (R3, 23P01).
+		await sql`CREATE OR REPLACE FUNCTION race_slow_insert() RETURNS trigger AS $$
 				BEGIN
 					PERFORM pg_sleep(0.3);
 					RETURN NEW;
 				END;
 				$$ LANGUAGE plpgsql`;
-			await sql`DROP TRIGGER IF EXISTS race_slow_trg ON appointments`;
-			await sql`CREATE TRIGGER race_slow_trg BEFORE INSERT ON appointments
+		await sql`DROP TRIGGER IF EXISTS race_slow_trg ON appointments`;
+		await sql`CREATE TRIGGER race_slow_trg BEFORE INSERT ON appointments
 				FOR EACH ROW WHEN (NEW.source = 'public_link')
 				EXECUTE FUNCTION race_slow_insert()`;
 
-			const [r1, r2] = await Promise.all([
-				app.request(`/p/${slug}/book`, {
-					method: "POST",
-					headers: { "content-type": "application/json" },
-					body: bookBody(svc.id, slot, "14996000001"),
-				}),
-				app.request(`/p/${slug}/book`, {
-					method: "POST",
-					headers: { "content-type": "application/json" },
-					body: bookBody(svc.id, slot, "14996000002"),
-				}),
-			]);
-			const statuses = [r1.status, r2.status].sort();
-			expect(statuses).toEqual([201, 409]);
+		const [r1, r2] = await Promise.all([
+			app.request(`/p/${slug}/book`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: bookBody(svc.id, slot, "14996000001"),
+			}),
+			app.request(`/p/${slug}/book`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: bookBody(svc.id, slot, "14996000002"),
+			}),
+		]);
+		const statuses = [r1.status, r2.status].sort();
+		expect(statuses).toEqual([201, 409]);
 
-			// remove o trigger de teste imediatamente — não vaza p/ outros testes
-			await sql`DROP TRIGGER IF EXISTS race_slow_trg ON appointments`;
-			await sql`DROP FUNCTION IF EXISTS race_slow_insert()`;
+		// remove o trigger de teste imediatamente — não vaza p/ outros testes
+		await sql`DROP TRIGGER IF EXISTS race_slow_trg ON appointments`;
+		await sql`DROP FUNCTION IF EXISTS race_slow_insert()`;
 
-			// um único agendamento no slot — integridade do banco
-			const rows = (await sql`
+		// um único agendamento no slot — integridade do banco
+		const rows = (await sql`
 				select count(*)::int as n from appointments
 				where business_id = (select id from businesses where slug = ${slug})
 				and starts_at = ${slot}`) as unknown as { n: number }[];
-			expect(rows[0]!.n).toBe(1);
+		expect(rows[0]!.n).toBe(1);
 
-			// o perdedor recebe mensagem humana, não 500 cru
-			const loser = r1.status === 409 ? r1 : r2;
-			const body = (await loser.json()) as { error?: string };
-			expect(typeof body.error).toBe("string");
-			expect(body.error!.length).toBeGreaterThan(0);
-		},
-		30_000,
-	);
+		// o perdedor recebe mensagem humana, não 500 cru
+		const loser = r1.status === 409 ? r1 : r2;
+		const body = (await loser.json()) as { error?: string };
+		expect(typeof body.error).toBe("string");
+		expect(body.error?.length ?? 0).toBeGreaterThan(0);
+	}, 30_000);
 
 	it("paridade: POST fora da jornada (WH 8-18, book 6h) → 400", async () => {
 		const uid = `pub-race-b-${Date.now()}`;
@@ -183,14 +183,15 @@ describe("DATA-01: POST /p/:slug/book — concorrência + paridade de validaçã
 		});
 		const svc = (await svcRes.json()) as { id: string };
 
-		const tomorrow = new Date(Date.now() + 86_400_000);
+		// DATA-01: slot em wall-clock SP (ver test/setup/sp-time.ts) — CI roda em UTC
+		const ymd = spYmd(new Date(Date.now() + 86_400_000));
 		await app.request("/v1/working-hours", {
 			method: "PUT",
 			headers: { "content-type": "application/json", ...h },
 			body: JSON.stringify({
 				slots: [
 					{
-						weekday: tomorrow.getDay(),
+						weekday: spWeekday(ymd),
 						start_minute: 8 * 60,
 						end_minute: 18 * 60,
 					},
@@ -198,8 +199,7 @@ describe("DATA-01: POST /p/:slug/book — concorrência + paridade de validaçã
 			}),
 		});
 
-		const early = new Date(tomorrow);
-		early.setHours(6, 0, 0, 0);
+		const early = spAt(ymd, 6);
 		const res = await app.request(`/p/${slug}/book`, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
@@ -225,14 +225,15 @@ describe("DATA-01: POST /p/:slug/book — concorrência + paridade de validaçã
 		});
 		const svc = (await svcRes.json()) as { id: string };
 
-		const tomorrow = new Date(Date.now() + 86_400_000);
+		// DATA-01: slot em wall-clock SP (ver test/setup/sp-time.ts) — CI roda em UTC
+		const ymd = spYmd(new Date(Date.now() + 86_400_000));
 		await app.request("/v1/working-hours", {
 			method: "PUT",
 			headers: { "content-type": "application/json", ...h },
 			body: JSON.stringify({
 				slots: [
 					{
-						weekday: tomorrow.getDay(),
+						weekday: spWeekday(ymd),
 						start_minute: 8 * 60,
 						end_minute: 18 * 60,
 					},
@@ -241,17 +242,14 @@ describe("DATA-01: POST /p/:slug/book — concorrência + paridade de validaçã
 		});
 
 		// bloqueio 9h-11h de amanhã (F3): dentro da jornada, mas indisponível
-		const blockStart = new Date(tomorrow);
-		blockStart.setHours(9, 0, 0, 0);
-		const blockEnd = new Date(tomorrow);
-		blockEnd.setHours(11, 0, 0, 0);
+		const blockStart = spAt(ymd, 9);
+		const blockEnd = spAt(ymd, 11);
 		await sql`
 			insert into time_offs (user_id, business_id, starts_at, ends_at, reason)
 			select u.id, u.business_id, ${blockStart}, ${blockEnd}, 'teste'
 			from users u where u.firebase_uid = ${uid}`;
 
-		const inBlock = new Date(tomorrow);
-		inBlock.setHours(9, 30, 0, 0);
+		const inBlock = spAt(ymd, 9, 30);
 		const res = await app.request(`/p/${slug}/book`, {
 			method: "POST",
 			headers: { "content-type": "application/json" },

@@ -27,6 +27,7 @@ vi.mock("firebase-admin/app", () => ({
 
 import { slotStillValid } from "../../src/domain/public-booking-ui.js";
 import { resetRateLimit } from "../../src/routes/public-booking.js";
+import { spAt, spWeekday, spYmd } from "../setup/sp-time.js";
 import { createAppActive } from "../setup/active-sync.js";
 
 const DATABASE_URL =
@@ -145,15 +146,15 @@ describe("RF-07: link público de agendamento", () => {
 		});
 		const svc = (await svcRes.json()) as { id: string };
 
-		// PUT horários: hoje 8h-18h (weekday calculado de amanhã)
-		const tomorrow = new Date(Date.now() + 86400_000);
+		// PUT horários: hoje 8h-18h — weekday e slot em wall-clock SP (CI roda em UTC)
+		const ymd = spYmd(new Date(Date.now() + 86400_000));
 		await app.request("/v1/working-hours", {
 			method: "PUT",
 			headers: { "content-type": "application/json", ...h },
 			body: JSON.stringify({
 				slots: [
 					{
-						weekday: tomorrow.getDay(),
+						weekday: spWeekday(ymd),
 						start_minute: 8 * 60,
 						end_minute: 18 * 60,
 					},
@@ -174,8 +175,7 @@ describe("RF-07: link público de agendamento", () => {
 		expect(infoJson.working_hours.length).toBeGreaterThan(0);
 
 		// ---- book público (09:00 de amanhã, horário comercial)
-		const start = new Date(tomorrow);
-		start.setHours(9, 0, 0, 0);
+		const start = spAt(ymd, 9);
 		const bookRes = await app.request(`/p/${slug}/book`, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
@@ -219,8 +219,7 @@ describe("RF-07: link público de agendamento", () => {
 		expect(conflict.status).toBe(409);
 
 		// ---- find-or-create: mesmo telefone, outro horário → NÃO duplica client
-		const start2 = new Date(tomorrow);
-		start2.setHours(10, 0, 0, 0);
+		const start2 = spAt(ymd, 10);
 		const book2 = await app.request(`/p/${slug}/book`, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
@@ -358,8 +357,8 @@ describe("RF-07: link público de agendamento", () => {
 			body: JSON.stringify({ name: "B", duration_min: 30, price_cents: 0 }),
 		});
 		const svc = (await svcRes.json()) as { id: string };
-		const tomorrow = new Date(Date.now() + 86_400_000);
-		const ds = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, "0")}-${String(tomorrow.getDate()).padStart(2, "0")}`;
+		const ymd = spYmd(new Date(Date.now() + 86_400_000));
+		const ds = ymd;
 
 		// dia sem agendamentos → busy vazio
 		const empty = await app.request(`/p/${slug}/busy?date=${ds}`);
@@ -367,8 +366,7 @@ describe("RF-07: link público de agendamento", () => {
 		expect(((await empty.json()) as { busy: unknown[] }).busy).toHaveLength(0);
 
 		// cria um agendamento 09:00–09:30
-		const start = new Date(tomorrow);
-		start.setHours(9, 0, 0, 0);
+		const start = spAt(ymd, 9);
 		const bookRes = await app.request(`/p/${slug}/book`, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
