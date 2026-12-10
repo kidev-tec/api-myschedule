@@ -314,8 +314,11 @@ describe("defesa-2 e caminhos de erro de banco", () => {
 		it("GET /health responde ok sem auth", async () => {
 			const res = await app.request("/health");
 			expect(res.status).toBe(200);
-			const body = (await res.json()) as { ok: boolean };
+			const body = (await res.json()) as { ok: boolean; ts: string };
 			expect(body.ok).toBe(true);
+			// C18/SLO-1: o monitor externo exige ts ISO8601 fresco (≤120s) — contrato testado
+			expect(typeof body.ts).toBe("string");
+			expect(Date.now() - new Date(body.ts).getTime()).toBeLessThan(120_000);
 		});
 
 		it("POST /appointments: body JSON sintaticamente válido mas null após catch? → 400 body inválido", async () => {

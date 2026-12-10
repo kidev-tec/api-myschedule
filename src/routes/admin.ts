@@ -37,6 +37,8 @@ import {
 	users,
 } from "../db/schema.js";
 import { effectiveStatus } from "../domain/access.js";
+import { exportBusinessData } from "../domain/data-export.js";
+import { hashIp } from "../domain/hash-ip.js";
 import { clientIp, type PlatformAdmin } from "../middleware/admin-guard.js";
 import type { AppEnv } from "../types.js";
 import { BODY_MAX, BODY_MIN } from "./tickets.js";
@@ -263,6 +265,34 @@ export function adminRoutes(databaseUrl: string) {
 		});
 	});
 
+	// GET /tenants/:id/export — dump LGPD (art.18 II) do tenant para o painel.
+	// Mesmo JSON do GET /v1/me/export (src/domain/data-export.ts), por
+	// business_id. Guard platform_admin já rodou (app.ts); exporta qualquer
+	// tenant (inclusive interno é recusado — só tenant real tem titular).
+	routes.get("/tenants/:id/export", async (c) => {
+		const id = c.req.param("id");
+		if (!UUID_RE.test(id)) return c.json({ error: "id inválido." }, 400);
+		const [b] = await db
+			.select({ id: businesses.id })
+			.from(businesses)
+			.where(
+				and(eq(businesses.id, id), eq(businesses.isPlatformInternal, false)),
+			)
+			.limit(1);
+		if (!b) return c.json({ error: "tenant não encontrado." }, 404);
+		const admin = c.get("platformAdmin");
+		await appendAdminAudit(db, {
+			whoUserId: admin.userId,
+			what: "tenant.export",
+			targetType: "business",
+			targetId: id,
+			metadata: { lgpd: "art.18 II", scope: "full dump" },
+			ip: hashIp(clientIp(c)),
+		});
+		const data = await exportBusinessData(db, id);
+		return c.json({ exported_at: new Date().toISOString(), ...data });
+	});
+
 	// PATCH /tenants/:id/status — suspender/reativar + auditoria na mesma tx.
 	routes.patch("/tenants/:id/status", async (c) => {
 		const id = c.req.param("id");
@@ -290,7 +320,7 @@ export function adminRoutes(databaseUrl: string) {
 		}
 
 		const admin: PlatformAdmin = c.get("platformAdmin");
-		const ip = clientIp(c);
+		const ip = hashIp(clientIp(c)); // RF-S2: nunca IP legível
 
 		const result = await db.transaction(async (tx) => {
 			const rows = await tx
@@ -844,7 +874,7 @@ export function adminRoutes(databaseUrl: string) {
 				targetType: "support_ticket",
 				targetId: id,
 				metadata: { from: ticket.status, to: status },
-				ip: clientIp(c),
+				ip: hashIp(clientIp(c)),
 			});
 			return null;
 		});
@@ -901,7 +931,7 @@ export function adminRoutes(databaseUrl: string) {
 					targetType: "support_ticket",
 					targetId: id,
 					metadata: { from: "open", to: "in_progress" },
-					ip: clientIp(c),
+					ip: hashIp(clientIp(c)),
 				});
 			} else {
 				await tx

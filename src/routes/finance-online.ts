@@ -163,14 +163,59 @@ function chargeJson(ch: typeof charges.$inferSelect) {
 	};
 }
 
-/** Erro do Asaas → resposta: validação (400) vira 422 com a mensagem dele. */
-function asaasHttp(err: AsaasError): { status: 422 | 502; error: string } {
-	return err.status === 400
-		? { status: 422, error: err.message }
-		: {
-				status: 502,
-				error: `O Asaas não respondeu como esperado: ${err.message}`,
-			};
+/**
+ * RF-S8 (SPEC-seguranca-lgpd): erro do Asaas → mensagem FIXA em PT-BR.
+ * O texto bruto do Asaas nunca vai para o cliente (só log server-side,
+ * sem chave, sem PII). 400 vira 422 mapeado por allowlist de prefixos
+ * conhecidos; desconhecido cai no fallback genérico. Outros status = 502
+ * com mensagem fixa.
+ */
+const ASAAS_422_ALLOWLIST: ReadonlyArray<{
+	prefix: RegExp;
+	error: string;
+	field?: "email";
+}> = [
+	{
+		prefix: /^(o )?e-?mail/i,
+		error: "O e-mail informado não pôde ser usado no Asaas.",
+		field: "email",
+	},
+	{
+		// Condição conhecida do connect (registro de webhook na conta
+		// conectada): mensagem já humana, vira entrada da allowlist.
+		prefix: /^limite de webhooks/i,
+		error: "Limite de webhooks atingido",
+	},
+	{
+		prefix: /^customer/i,
+		error:
+			"Os dados da conta não puderam ser validados. Revise os dados e tente de novo.",
+	},
+	{
+		prefix: /^billing/i,
+		error:
+			"Os dados de cobrança não puderam ser validados. Revise valor e vencimento.",
+	},
+	{
+		prefix: /^(creditcard|card|payment)/i,
+		error: "O pagamento não pôde ser processado. Tente novamente mais tarde.",
+	},
+];
+const ASAAS_422_FALLBACK =
+	"Não foi possível concluir a operação. Contate o suporte.";
+const ASAAS_502 = "O Asaas não respondeu. Tente de novo.";
+
+function asaasHttp(err: AsaasError): {
+	status: 422 | 502;
+	error: string;
+	field?: "email";
+} {
+	// Detalhe bruto SÓ em log server-side (sem chave, sem PII no log).
+	console.error(`[asaas] erro upstream (status ${err.status}):`, err.message);
+	if (err.status !== 400) return { status: 502, error: ASAAS_502 };
+	const hit = ASAAS_422_ALLOWLIST.find((a) => a.prefix.test(err.message));
+	if (!hit) return { status: 422, error: ASAAS_422_FALLBACK };
+	return { status: 422, error: hit.error, field: hit.field };
 }
 
 export function financeOnlineRoutes(databaseUrl: string) {
@@ -305,10 +350,10 @@ export function financeOnlineRoutes(databaseUrl: string) {
 			/* v8 ignore next -- falha inesperada do banco: handler global (500) */
 			if (!(err instanceof AsaasError)) throw err;
 			const h = asaasHttp(err);
-			if (h.status === 422 && /e-?mail/i.test(err.message)) {
+			if (h.status === 422 && h.field === "email") {
 				return c.json(
 					{
-						error: `${err.message} Informe outro e-mail no campo "E-mail da conta Asaas".`,
+						error: `${h.error} Informe outro e-mail no campo "E-mail da conta Asaas".`,
 						field: "email",
 					},
 					422,
@@ -492,7 +537,6 @@ export function financeOnlineRoutes(databaseUrl: string) {
 						priceCents: appointments.priceCents,
 						clientId: appointments.clientId,
 						clientName: clients.name,
-						clientCpf: clients.cpf,
 						service: services.name,
 					})
 					.from(appointments)
@@ -512,12 +556,8 @@ export function financeOnlineRoutes(databaseUrl: string) {
 						"Agendamento cancelado não pode ser cobrado",
 					);
 				}
-				if (!a.clientCpf) {
-					throw new HttpError(
-						422,
-						"Cadastre o CPF do cliente para cobrar online",
-					);
-				}
+				// RF-S1 (SPEC-seguranca-lgpd): CPF do cliente extinto — o
+				// customer do Asaas é criado só com nome + externalReference.
 				const [pending] = await tx
 					.select({
 						total: sql<number>`COALESCE(sum(${charges.amountCents}), 0)::int`,
@@ -558,7 +598,6 @@ export function financeOnlineRoutes(databaseUrl: string) {
 				const key = subKey(cfg, b);
 				const customer = await ensureCustomer(cfg, key, {
 					name: a.clientName,
-					cpfCnpj: a.clientCpf,
 					externalReference: a.clientId,
 				});
 				const asaas = await createCharge(cfg, key, {

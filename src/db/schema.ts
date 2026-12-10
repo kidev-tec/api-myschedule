@@ -243,8 +243,10 @@ export const clients = pgTable(
 		email: varchar("email", { length: 200 }),
 		birthday: date("birthday"),
 		notes: text("notes"),
-		// Cadastro completo (migration 0018) — tudo opcional
-		cpf: varchar("cpf", { length: 11 }),
+		// Cadastro completo (migration 0018) — tudo opcional.
+		// RF-S1 (SPEC-seguranca-lgpd): CPF REMOVIDO do MVP (art.6º III —
+		// minimização). Migration 0044 dropa a coluna; a API ignora o campo
+		// em payloads antigos (deprecação silenciosa p/ APK legado).
 		nickname: varchar("nickname", { length: 60 }),
 		referralSource: varchar("referral_source", { length: 20 }),
 		marketingConsent: boolean("marketing_consent").notNull().default(false),
