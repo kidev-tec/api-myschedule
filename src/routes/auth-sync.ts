@@ -42,6 +42,7 @@ import {
 } from "../services/asaas.js";
 import { provisionUser } from "../services/provision-user.js";
 import type { AppEnv } from "../types.js";
+import { clientIp } from "../middleware/admin-guard.js";
 import { rateLimited } from "./public-booking.js";
 
 export { slugify } from "../services/provision-user.js";
@@ -51,6 +52,15 @@ export function authSyncRoutes(databaseUrl: string) {
 	const routes = new Hono<AppEnv>();
 
 	routes.post("/auth/sync", async (c) => {
+		// C19: 30 req/min/IP no 1º ponto do handler — o token já foi validado
+		// pelo middleware (barato); o caro é o upsert + provision. Limite
+		// antes de tocar o banco. 429 com Retry-After.
+		const ip = clientIp(c as never);
+		if (rateLimited(`authsync:${ip}`, 30, 60_000)) {
+			return c.json({ error: "muitas tentativas, aguarde um minuto" }, 429, {
+				"Retry-After": "60",
+			});
+		}
 		const authUser = c.get("authUser");
 		const body = await c.req
 			.json()
