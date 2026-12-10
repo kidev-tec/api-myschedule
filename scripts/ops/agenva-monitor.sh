@@ -74,7 +74,6 @@ alert() { # $1=key(cooldown) $2=cooldown_s $3=mensagem ; envia se fora do cooldo
   fi
 }
 
-now_iso=$(date -Is)
 MODE="run"; [ "${1:-}" = "--digest" ] && MODE="digest"
 [ "${1:-}" = "--selftest" ] && MODE="selftest"
 [ "${1:-}" = "--force-disk" ] && MODE="force-disk"
@@ -105,7 +104,12 @@ echo "{\"t\":\"$(date -Is)\",\"ok\":$probe_ok,\"code\":$code,\"tt\":$ttotal,\"ts
 
 # falha do probe: 3 consecutivas → INC-01 (contador em state)
 pf="$STATE_DIR/probe.failcount"; pcount=0
-[ "$probe_ok" = "1" ] && { [ -f "$pf" ] && rm -f "$pf"; : ; } || { [ -f "$pf" ] && pcount=$(cat "$pf"); pcount=$((pcount+1)); echo "$pcount" > "$pf"; }
+if [ "$probe_ok" = "1" ]; then
+  rm -f "$pf"
+else
+  [ -f "$pf" ] && pcount=$(cat "$pf")
+  pcount=$((pcount+1)); echo "$pcount" > "$pf"
+fi
 if [ "$pcount" -ge 3 ]; then
   alert "INC-01-api-down" "$COOLDOWN_DEFAULT" "API DOWN — probe externo falhou ${pcount}x (code=${code}) — INC-01: curl -v ${HEALTH_URL}?cb=\$RANDOM; ssh ${SSH_TARGET} 'docker ps --filter name=agenva-api; docker logs --since 15m agenva-api'"
 else
@@ -155,7 +159,7 @@ else
   # INC-04: container unhealthy / restart loop
   inspect=$(getval inspect); rc=$(echo "$inspect" | awk '{print $2}')
   if [ "$(echo "$inspect" | awk '{print $1}')" != "healthy" ]; then
-    alert "INC-04-container" "$COOLDOWN_DEFAULT" "CONTAINER NÃO-HEALTHY: agenva-api = ${inspect} — INC-04: docker inspect; docker logs --since 1h agenva-api | tail -50"
+    alert "INC-04-container" "$COOLDOWN_DEFAULT" "CONTAINER NÃO-HEALTHY: agenva-api = ${inspect} (restarts=${rc:-?}) — INC-04: docker inspect; docker logs --since 1h agenva-api | tail -50"
   else
     alert "INC-04-container" "$COOLDOWN_DEFAULT" "OK"
   fi
@@ -219,9 +223,7 @@ fi
 
 # ---------- digest diário (liveness do monitor, D2) ----------
 if [ "$MODE" = "digest" ]; then
-  day_ago=$(date -d '24 hours ago' +%s)
-  total=$(wc -l < "$PROBE_LOG"); ok24=0; tt_all=""
-  awk -v since="$day_ago" -F'"' 'NR>0' "$PROBE_LOG" >/dev/null 2>&1
+  ok24=0
   # resample simples do JSONL de 24h
   python3 - "$PROBE_LOG" <<'EOF' > /tmp/agenva-digest-stats 2>/dev/null
 import json,sys,time
@@ -236,7 +238,7 @@ tts.sort()
 p95=tts[int(len(tts)*0.95)] if tts else 0
 print(f"{ok} {tot} {p95:.3f}")
 EOF
-  read ok24 tot24 p95 < /tmp/agenva-digest-stats 2>/dev/null || { ok24=0; tot24=0; p95=0; }
+  read -r ok24 tot24 p95 < /tmp/agenva-digest-stats 2>/dev/null || { ok24=0; tot24=0; p95=0; }
   up="n/a"; [ "${tot24:-0}" -gt 0 ] && up=$(awk "BEGIN{printf \"%.2f%%\", 100*$ok24/$tot24}")
   send_telegram "📊 AGENVA digest $(date +%F): uptime24h=${up} (probes=${tot24:-0}) · p95=${p95:-0}s · disco=${disk:-?}% · backup=$((bage/3600))h · billing failed=${bil_failed:-?} · reminders=$((rem_age/60))min · 5xx=${s5xx:-?} · liveness do monitor ✓ (C18, SPEC-f02-c18 v1.1.0)"
 fi
