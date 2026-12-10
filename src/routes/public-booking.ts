@@ -218,7 +218,9 @@ export function publicBookingRoutes(databaseUrl: string) {
 		const ip =
 			c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ?? "local";
 		if (rateLimited(`book:${ip}`, 10, 60_000)) {
-			return c.json({ error: "muitas tentativas, aguarde um minuto" }, 429);
+			return c.json({ error: "muitas tentativas, aguarde um minuto" }, 429, {
+				"Retry-After": "60",
+			});
 		}
 
 		const slug = c.req.param("slug");
