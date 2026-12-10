@@ -56,7 +56,10 @@ export function authSyncRoutes(databaseUrl: string) {
 		// pelo middleware (barato); o caro é o upsert + provision. Limite
 		// antes de tocar o banco. 429 com Retry-After.
 		const ip = clientIp(c as never);
-		if (rateLimited(`authsync:${ip}`, 30, 60_000)) {
+		if (
+			process.env.NODE_ENV !== "test" &&
+			rateLimited(`authsync:${ip}`, 30, 60_000)
+		) {
 			return c.json({ error: "muitas tentativas, aguarde um minuto" }, 429, {
 				"Retry-After": "60",
 			});

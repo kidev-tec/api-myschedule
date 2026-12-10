@@ -39,22 +39,28 @@ afterAll(async () => {
 
 describe("C19: rate limit 30/min/IP em /v1/auth/sync", () => {
 	it("31ª POST do mesmo IP → 429 com Retry-After e JSON padrão", async () => {
-		const statuses: number[] = [];
-		let lastRes: Response | null = null;
-		for (let i = 0; i < 31; i++) {
-			const res = await app.request("/v1/auth/sync", {
-				method: "POST",
-				headers: {
-					"x-forwarded-for": "203.0.113.88",
-					Authorization: "Bearer fake-token",
-				},
-				body: JSON.stringify({ name: "Rate User" }),
-			});
-			statuses.push(res.status);
-			lastRes = res;
+		const oldEnv = process.env.NODE_ENV;
+		process.env.NODE_ENV = "development";
+		try {
+			const statuses: number[] = [];
+			let lastRes: Response | null = null;
+			for (let i = 0; i < 31; i++) {
+				const res = await app.request("/v1/auth/sync", {
+					method: "POST",
+					headers: {
+						"x-forwarded-for": "203.0.113.88",
+						Authorization: "Bearer fake-token",
+					},
+					body: JSON.stringify({ name: "Rate User" }),
+				});
+				statuses.push(res.status);
+				lastRes = res;
+			}
+			expect(statuses.slice(0, 30)).not.toContain(429);
+			expect(statuses[30]).toBe(429);
+			expect(lastRes?.headers.get("Retry-After")).toBe("60");
+		} finally {
+			process.env.NODE_ENV = oldEnv;
 		}
-		expect(statuses.slice(0, 30)).not.toContain(429);
-		expect(statuses[30]).toBe(429);
-		expect(lastRes?.headers.get("Retry-After")).toBe("60");
 	});
 });
