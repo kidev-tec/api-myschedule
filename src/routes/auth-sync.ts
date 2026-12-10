@@ -34,6 +34,7 @@ import {
 	workingHours,
 } from "../db/schema.js";
 import { exportBusinessData } from "../domain/data-export.js";
+import { clientIp } from "../middleware/admin-guard.js";
 import {
 	cancelSubscription,
 	deleteAnnualPayment,
@@ -42,7 +43,6 @@ import {
 } from "../services/asaas.js";
 import { provisionUser } from "../services/provision-user.js";
 import type { AppEnv } from "../types.js";
-import { clientIp } from "../middleware/admin-guard.js";
 import { rateLimited } from "./public-booking.js";
 
 export { slugify } from "../services/provision-user.js";
