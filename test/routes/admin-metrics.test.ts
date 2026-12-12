@@ -196,6 +196,7 @@ type Fix = {
 	U2: string;
 	kIds: string[];
 	cohortMonth: string;
+	cMonth: string;
 };
 
 async function fixture(): Promise<Fix> {
@@ -231,9 +232,10 @@ async function fixture(): Promise<Fix> {
 		sub: "sub-B",
 		plan: "monthly",
 	});
+	const cCreated = daysAgo(100);
 	const C = await biz(prefix, "C", {
 		status: "past_due",
-		created: daysAgo(100),
+		created: cCreated,
 		price: 2990,
 		sub: "sub-C",
 		plan: "monthly",
@@ -383,6 +385,7 @@ async function fixture(): Promise<Fix> {
 		U2: U2.id,
 		kIds,
 		cohortMonth,
+		cMonth: cCreated.toISOString().slice(0, 7),
 	};
 }
 
@@ -654,7 +657,8 @@ describe("GET /v1/admin/metrics — SPEC-metrics-dashboard", () => {
 				(c: { cohort_month: string }) => c.cohort_month === f.cohortMonth,
 			);
 			expect(k).toBeDefined();
-			expect(k!.signups).toBe(5); // K1-4 + C (100d atrás = mesmo mês-base)
+			// K1-4 + C quando "100 dias atrás" cai no mesmo mês-base (depende da data)
+			expect(k!.signups).toBe(f.cMonth === f.cohortMonth ? 5 : 4);
 			const retained = k!.retained;
 			// C tem appts? não — coorte K: [3,2,1] nos meses 0..2
 			expect(retained.slice(0, 3)).toEqual([3, 2, 1]);
