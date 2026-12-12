@@ -307,4 +307,33 @@ describe("POST /webhooks/asaas", () => {
 		// 401 seria falha do Firebase; 200 prova que nem chegou lá
 		expect(res.status).toBe(200);
 	});
+
+	it("0045 (SPEC-metrics AC4): transição de status carimba subscription_status_changed_at; repetição não move", async () => {
+		const bizId = await createBusinessWithCustomer(
+			"Pro Teste Wh Stamp",
+			"cus_wh_stamp",
+			"trial",
+		);
+		const res = await hook({
+			event: "PAYMENT_CONFIRMED",
+			payment: { customer: "cus_wh_stamp", id: "pay_stamp_1" },
+		});
+		expect(res.status).toBe(200);
+		expect(await statusOf(bizId)).toBe("active");
+		const stamp = await sql`
+			SELECT subscription_status_changed_at FROM businesses WHERE id = ${bizId}`;
+		const at = stamp[0]!.subscription_status_changed_at as Date;
+		expect(at).not.toBeNull();
+		expect(Math.abs(Date.now() - at.getTime())).toBeLessThan(60_000);
+		// pagamento seguinte (mesma cobrança repetida) não move o carimbo
+		await hook({
+			event: "PAYMENT_CONFIRMED",
+			payment: { customer: "cus_wh_stamp", id: "pay_stamp_1" },
+		});
+		const again = await sql`
+			SELECT subscription_status_changed_at FROM businesses WHERE id = ${bizId}`;
+		expect((again[0]!.subscription_status_changed_at as Date).getTime()).toBe(
+			at.getTime(),
+		);
+	});
 });

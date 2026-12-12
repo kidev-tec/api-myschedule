@@ -132,7 +132,12 @@ export function schoolRoutes(databaseUrl: string) {
 			const expires = new Date(now.getTime() + 30 * 86_400_000);
 			await db
 				.update(businesses)
-				.set({ subscriptionStatus: "active", trialEndsAt: expires })
+				.set({
+					subscriptionStatus: "active",
+					trialEndsAt: expires,
+					// 0045: carimba a transição (SPEC-metrics ADR-M4)
+					subscriptionStatusChangedAt: now,
+				})
 				.where(eq(businesses.id, biz.id));
 			return c.json({
 				ok: true,
@@ -150,7 +155,12 @@ export function schoolRoutes(databaseUrl: string) {
 		const newEnds = new Date(base.getTime() + days * 86_400_000);
 		await db
 			.update(businesses)
-			.set({ subscriptionStatus: "pilot", trialEndsAt: newEnds })
+			.set({
+				subscriptionStatus: "pilot",
+				trialEndsAt: newEnds,
+				// 0045: carimba a transição (SPEC-metrics ADR-M4)
+				subscriptionStatusChangedAt: now,
+			})
 			.where(eq(businesses.id, biz.id));
 		return c.json({
 			ok: true,
