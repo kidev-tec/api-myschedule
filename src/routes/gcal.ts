@@ -3,30 +3,37 @@
  *
  * Fluxo (client OAuth tipo "installed", sem backend secret exposure):
  * 1. GET  /v1/gcal/auth-url  (authed) → { url } consent screen
- * 2. Google → GET /v1/gcal/callback?code=...&state=<firebaseUid>
- *    → troca code por tokens → salva refresh_token no business
- *    → HTML "autorizado, volte ao app"
+ *    — SEC-01: `state` aleatório de uso único (gcal_oauth_states: sha256 no
+ *      banco, TTL 10 min) vinculado ao usuário que pediu a URL.
+ * 2. Google → GET /v1/gcal/callback?code=...&state=<aleatório>
+ *    → consome o state (UPDATE atômico, uso único) → troca code por tokens
+ *      → salva refresh_token no business do DONO do state
+ *      → HTML "autorizado, volte ao app"
  * 3. Espelho: todo agendamento confirmado ganha evento no Calendar
  *    (POST /v1/gcal/disconnect remove)
- *
- * state=firebaseUid liga o callback ao usuário (CSRF mínimo ok pro MVP:
- * uid só é aceito se o business existir).
  */
 
-import { eq } from "drizzle-orm";
+import { createHash, randomBytes } from "node:crypto";
+import { and, eq, gt, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { getDb } from "../db/connection.js";
-import { businesses, users } from "../db/schema.js";
+import { businesses, gcalOAuthStates, users } from "../db/schema.js";
 import { encryptToken } from "../domain/token-crypto.js";
 import type { AppEnv } from "../types.js";
 
 const GCAL_AUTH = "https://accounts.google.com/o/oauth2/v2/auth";
 const GCAL_TOKEN = "https://oauth2.googleapis.com/token";
 const GCAL_SCOPE = "https://www.googleapis.com/auth/calendar.events";
+const GCAL_STATE_TTL_MS = 10 * 60 * 1000;
 
 function env(name: string): string {
 	return process.env[name] ?? "";
+}
+
+/** SEC-01: guarda só o sha256 — vazamento do banco não permite forjar state. */
+function sha256(s: string): string {
+	return createHash("sha256").update(s).digest("hex");
 }
 
 function redirectUri(): string {
@@ -59,9 +66,32 @@ export function gcalRoutes(databaseUrl: string) {
 		);
 
 	// 1) URL de consentimento (authed)
-	routes.get("/gcal/auth-url", (c) => {
+	routes.get("/gcal/auth-url", async (c) => {
 		if (gcalEncMissing) return failClosed(c);
 		const uid = c.get("authUser").uid;
+		const me = (
+			await db.select().from(users).where(eq(users.firebaseUid, uid)).limit(1)
+		)[0];
+		if (!me) return c.json({ error: "Usuário não encontrado" }, 404);
+
+		// SEC-01: state aleatório opaco (CSPRNG 256 bits), persistido como
+		// sha256 com TTL de 10 min, vinculado ao usuário — uso único abaixo.
+		const state = randomBytes(32).toString("base64url");
+		await db.insert(gcalOAuthStates).values({
+			stateHash: sha256(state),
+			userId: me.id,
+			expiresAt: new Date(Date.now() + GCAL_STATE_TTL_MS),
+		});
+		// purge oportunista: expirados e já consumidos
+		await db
+			.delete(gcalOAuthStates)
+			.where(
+				or(
+					lt(gcalOAuthStates.expiresAt, sql`now()`),
+					isNotNull(gcalOAuthStates.usedAt),
+				),
+			);
+
 		const url = new URL(GCAL_AUTH);
 		url.searchParams.set("client_id", env("GCAL_CLIENT_ID"));
 		url.searchParams.set("redirect_uri", redirectUri());
@@ -69,21 +99,43 @@ export function gcalRoutes(databaseUrl: string) {
 		url.searchParams.set("scope", GCAL_SCOPE);
 		url.searchParams.set("access_type", "offline"); // refresh_token
 		url.searchParams.set("prompt", "consent"); // garante refresh_token
-		url.searchParams.set("state", uid);
+		url.searchParams.set("state", state);
 		return c.json({ url: url.toString() });
 	});
 
-	// 2) callback do Google (sem auth — o state carrega o uid)
+	// 2) callback do Google (sem auth — o dono vem da linha do state)
 	routes.get("/gcal/callback", async (c) => {
 		if (gcalEncMissing) return failClosed(c);
 		const code = c.req.query("code");
-		const uid = c.req.query("state");
-		if (!code || !uid) {
+		const state = c.req.query("state");
+		if (!code || !state) {
 			return c.html("<h1>Faltou código de autorização</h1>", 400);
 		}
 
+		// SEC-01: consumo único atômico — o UPDATE só vence 1x por state
+		// (forjado/expirado/replay não retorna linha → 400 genérico, sem
+		// revelar motivo). O dono vem da LINHA, nunca do query string.
+		const consumed = await db
+			.update(gcalOAuthStates)
+			.set({ usedAt: new Date() })
+			.where(
+				and(
+					eq(gcalOAuthStates.stateHash, sha256(state)),
+					isNull(gcalOAuthStates.usedAt),
+					gt(gcalOAuthStates.expiresAt, sql`now()`),
+				),
+			)
+			.returning({ userId: gcalOAuthStates.userId });
+		const ownerId = consumed[0]?.userId;
+		if (!ownerId) {
+			return c.html(
+				"<h1>Link de autorização inválido ou expirado</h1><p>Gere a autorização novamente no app.</p>",
+				400,
+			);
+		}
+
 		const me = (
-			await db.select().from(users).where(eq(users.firebaseUid, uid)).limit(1)
+			await db.select().from(users).where(eq(users.id, ownerId)).limit(1)
 		)[0];
 		if (!me) return c.html("<h1>Usuário não encontrado</h1>", 404);
 
