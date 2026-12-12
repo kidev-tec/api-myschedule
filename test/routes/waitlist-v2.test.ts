@@ -176,13 +176,14 @@ describe("POST público /p/:slug/waitlist", () => {
 		expect(nf.status).toBe(404);
 	});
 
-	it("rate limit: 11ª tentativa no minuto → 429", async () => {
+	it("rate limit: 11ª tentativa no minuto → 429 + Retry-After: 60", async () => {
 		resetRateLimit();
-		let last = 0;
+		let lastRes: Response | null = null;
 		for (let i = 0; i < 11; i++) {
-			last = (await pub({ name: "", phone: "", desired_date: "" })).status;
+			lastRes = await pub({ name: "", phone: "", desired_date: "" });
 		}
-		expect(last).toBe(429);
+		expect(lastRes?.status).toBe(429);
+		expect(lastRes?.headers.get("Retry-After")).toBe("60");
 		resetRateLimit();
 	});
 });
