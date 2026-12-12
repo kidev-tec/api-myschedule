@@ -1,27 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
-	isValidCpf,
 	parseClientProfile,
 	REFERRAL_SOURCES,
 } from "../../src/domain/client-profile.js";
-
-describe("isValidCpf", () => {
-	// 10000000108: dígito em que o resto dá 10 (vira 0)
-	it.each(["52998224725", "529.982.247-25", "11144477735", "10000000108"])(
-		"válido: %s",
-		(cpf) => expect(isValidCpf(cpf)).toBe(true),
-	);
-	it.each(["52998224724", "11111111111", "123", "abc.def.ghi-jk", ""])(
-		"inválido: %s",
-		(cpf) => expect(isValidCpf(cpf)).toBe(false),
-	);
-});
 
 describe("parseClientProfile", () => {
 	it("tudo ausente → nulos e consentimento false", () => {
 		expect(parseClientProfile({})).toEqual({
 			value: {
-				cpf: null,
 				nickname: null,
 				referralSource: null,
 				marketingConsent: false,
@@ -36,7 +22,18 @@ describe("parseClientProfile", () => {
 		});
 	});
 
-	it("normaliza CPF/CEP pra dígitos, UF maiúscula e apara textos", () => {
+	// RF-S1 (SPEC-seguranca-lgpd): cpf ignorado silenciosamente (sem erro,
+	// sem gravar) — APK legado ainda manda o campo.
+	it.each([["529.982.247-25"], ["11111111111"], [123], [""]])(
+		`ignora cpf legado: %j`,
+		(cpf) => {
+			const r = parseClientProfile({ cpf });
+			expect("error" in r).toBe(false);
+			expect("value" in r && r.value).not.toHaveProperty("cpf");
+		},
+	);
+
+	it("normaliza CEP pra dígitos, UF maiúscula e apara textos", () => {
 		const r = parseClientProfile({
 			cpf: "529.982.247-25",
 			nickname: "  Dudu ",
@@ -54,7 +51,6 @@ describe("parseClientProfile", () => {
 		});
 		expect(r).toEqual({
 			value: {
-				cpf: "52998224725",
 				nickname: "Dudu",
 				referralSource: "instagram",
 				marketingConsent: true,
@@ -85,8 +81,6 @@ describe("parseClientProfile", () => {
 	});
 
 	it.each([
-		[{ cpf: "11111111111" }, "CPF inválido"],
-		[{ cpf: 123 }, "CPF inválido"],
 		[{ nickname: 5 }, "Como prefere ser chamado deve ser texto"],
 		[{ nickname: "x".repeat(61) }, "até 60 caracteres"],
 		[{ referral_source: "tiktok" }, "Como conheceu inválido"],

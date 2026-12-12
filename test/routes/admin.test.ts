@@ -25,6 +25,7 @@ vi.mock("firebase-admin/app", () => ({
 	getApps: vi.fn(() => [{} as never]),
 }));
 
+import { hashIp } from "../../src/domain/hash-ip.js";
 import { createAppActive } from "../setup/active-sync.js";
 
 const DATABASE_URL =
@@ -398,7 +399,8 @@ describe("PATCH /v1/admin/tenants/:id/status", () => {
 		expect(log.what).toBe("tenant.suspended");
 		expect(log.who_user_id).toBe(fix.adminUserId);
 		expect(log.target_type).toBe("tenant");
-		expect(log.ip).toBe("203.0.113.9");
+		// RF-S2 (SPEC-seguranca-lgpd): IP nunca legível — hash one-way 16 hex.
+		expect(log.ip).toBe(hashIp("203.0.113.9"));
 		expect((log.metadata as Record<string, unknown>).reason).toBe(
 			"inadimplência",
 		);
@@ -416,7 +418,8 @@ describe("PATCH /v1/admin/tenants/:id/status", () => {
 		const [logLocal] = await sqlx`
 			SELECT ip FROM admin_audit_log WHERE target_id = ${fix.tenantId}
 			ORDER BY occurred_at DESC LIMIT 1`;
-		expect(logLocal?.ip).toBe("local");
+		// RF-S2: mesmo o fallback "local" vira hash (não há IP legível).
+		expect(logLocal?.ip).toBe(hashIp("local"));
 	});
 
 	it("reativa: limpa colunas e audita tenant.reactivated; não altera billing", async () => {

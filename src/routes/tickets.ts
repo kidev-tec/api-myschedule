@@ -21,6 +21,7 @@ import {
 	supportTickets,
 	users,
 } from "../db/schema.js";
+import { hashIp } from "../domain/hash-ip.js";
 import { clientIp } from "../middleware/admin-guard.js";
 import type { AppEnv } from "../types.js";
 import { appendAdminAudit } from "./admin.js";
@@ -165,7 +166,7 @@ export function ticketRoutes(databaseUrl: string): Hono<AppEnv> {
 				targetType: "support_ticket",
 				targetId: row.id,
 				metadata: { subject },
-				ip: clientIp(c), // F5: IP real (x-forwarded-for) em vez de "local"
+				ip: hashIp(clientIp(c)), // RF-S2: hash one-way; F5: XFF parse segue em clientIp
 			});
 			return row;
 		});
@@ -311,7 +312,7 @@ export function ticketRoutes(databaseUrl: string): Hono<AppEnv> {
 						to: "open",
 						via: "subscriber_reply",
 					},
-					ip: clientIp(c),
+					ip: hashIp(clientIp(c)),
 				});
 			} else {
 				await tx

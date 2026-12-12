@@ -132,10 +132,25 @@ jobs:
           fi
           echo "✅ No critical/high vulnerabilities"
 
+  gitleaks:
+    name: Secret Scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # histórico completo
+      - name: Install gitleaks (binário, versão travada)
+        run: |
+          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o /tmp/gitleaks.tgz
+          tar -xzf /tmp/gitleaks.tgz -C /usr/local/bin gitleaks
+          gitleaks version
+      - name: Detect secrets (histórico completo)
+        run: gitleaks detect --redact --no-banner
+
   validate:
     name: Validate PR Gate
     runs-on: ubuntu-latest
-    needs: [lint, typecheck, test, build, security]
+    needs: [lint, typecheck, test, build, security, gitleaks]
     if: always()
     steps:
       - name: Check All Jobs
