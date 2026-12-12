@@ -12,6 +12,7 @@
  * - GET  /users              lista de usuários (SPEC-admin-mvp2 RF-01)
  * - GET  /subscribers        assinantes (RF-02)
  * - GET  /professional-links vínculos profissional↔estabelecimento (RF-04)
+ * - GET  /metrics           KPIs agregados (SPEC-metrics-dashboard)
  */
 
 import {
@@ -41,6 +42,7 @@ import { exportBusinessData } from "../domain/data-export.js";
 import { hashIp } from "../domain/hash-ip.js";
 import { clientIp, type PlatformAdmin } from "../middleware/admin-guard.js";
 import type { AppEnv } from "../types.js";
+import { metricsHandler } from "./admin-metrics.js";
 import { BODY_MAX, BODY_MIN } from "./tickets.js";
 
 const UUID_RE =
@@ -720,6 +722,10 @@ export function adminRoutes(databaseUrl: string) {
 			total,
 		});
 	});
+
+	// GET /metrics — KPIs agregados de negócio (SPEC-metrics-dashboard RF-01).
+	// Leitura: sem audit log. Guard herdado (requirePlatformAdmin em app.ts).
+	routes.get("/metrics", metricsHandler(db));
 
 	// GET /tickets — painel de chamados (SPEC-tickets-mvp RF-03).
 	routes.get("/tickets", async (c) => {

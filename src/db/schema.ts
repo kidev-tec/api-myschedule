@@ -87,6 +87,11 @@ export const businesses = pgTable("businesses", {
 		// 'pilot' = grupo legado marcado pela migration 0029
 		.default("incomplete"),
 	trialEndsAt: timestamp("trial_ends_at", { withTimezone: true }),
+	// 0045 (SPEC-metrics-dashboard ADR-M4): quando o subscription_status
+	// mudou pela última vez. NULL = transição desconhecida (pré-carimbo).
+	subscriptionStatusChangedAt: timestamp("subscription_status_changed_at", {
+		withTimezone: true,
+	}),
 	// RF-08: Google Calendar do business (refresh token OAuth, 1 prof/MVP)
 	gcalRefreshToken: text("gcal_refresh_token"),
 	gcalConnectedAt: timestamp("gcal_connected_at", { withTimezone: true }),
@@ -875,3 +880,18 @@ export const promoLinkUses = pgTable(
 	},
 	(t) => [primaryKey({ columns: [t.linkId, t.businessId] })],
 );
+
+/** 0048 — SEC-01: state OAuth GCAL de uso único.
+ * sha256 do state como PK (vazamento do banco não permite forjar); TTL de
+ * 10 min; `used_at` marca consumo único atômico. */
+export const gcalOAuthStates = pgTable("gcal_oauth_states", {
+	stateHash: text("state_hash").primaryKey(),
+	userId: uuid("user_id")
+		.notNull()
+		.references(() => users.id, { onDelete: "cascade" }),
+	expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+	usedAt: timestamp("used_at", { withTimezone: true }),
+	createdAt: timestamp("created_at", { withTimezone: true })
+		.notNull()
+		.defaultNow(),
+});
