@@ -1,7 +1,11 @@
 /**
- * Cadastro complementar do cliente: CPF, como prefere ser chamado, como
+ * Cadastro complementar do cliente: como prefere ser chamado, como
  * conheceu, consentimento de mensagens (LGPD) e endereço. Tudo opcional;
  * valida e normaliza num formato pronto pro banco. Mensagens em PT-BR.
+ *
+ * RF-S1 (SPEC-seguranca-lgpd): CPF REMOVIDO do MVP (minimização, art.6º
+ * III). O campo `cpf` do payload é IGNORADO silenciosamente — o APK antigo
+ * ainda manda, e deprecação com erro quebraria cadastro legado.
  */
 
 export const REFERRAL_SOURCES = [
@@ -13,7 +17,6 @@ export const REFERRAL_SOURCES = [
 ] as const;
 
 export type ClientProfile = {
-	cpf: string | null;
 	nickname: string | null;
 	referralSource: string | null;
 	marketingConsent: boolean;
@@ -25,19 +28,6 @@ export type ClientProfile = {
 	addressCity: string | null;
 	addressState: string | null;
 };
-
-/** CPF com dígitos verificadores válidos (aceita com ou sem máscara). */
-export function isValidCpf(raw: string): boolean {
-	const d = raw.replace(/\D/g, "");
-	if (d.length !== 11 || /^(\d)\1{10}$/.test(d)) return false;
-	const digit = (len: number) => {
-		let sum = 0;
-		for (let i = 0; i < len; i++) sum += Number(d[i]) * (len + 1 - i);
-		const r = (sum * 10) % 11;
-		return r === 10 ? 0 : r;
-	};
-	return digit(9) === Number(d[9]) && digit(10) === Number(d[10]);
-}
 
 type Fail = { error: string };
 
@@ -66,14 +56,7 @@ const ADDRESS_FIELDS = [
 export function parseClientProfile(
 	body: Record<string, unknown>,
 ): { value: ClientProfile } | Fail {
-	// CPF
-	let cpf: string | null = null;
-	if (body.cpf !== undefined && body.cpf !== null && body.cpf !== "") {
-		if (typeof body.cpf !== "string" || !isValidCpf(body.cpf)) {
-			return { error: "CPF inválido" };
-		}
-		cpf = body.cpf.replace(/\D/g, "");
-	}
+	// RF-S1: `cpf` do payload é simplesmente ignorado (campo extinto).
 
 	const nickname = text(body.nickname, "Como prefere ser chamado", 60);
 	if (isFail(nickname)) return nickname;
@@ -96,7 +79,6 @@ export function parseClientProfile(
 	}
 
 	const value: ClientProfile = {
-		cpf,
 		nickname,
 		referralSource,
 		marketingConsent: consent,

@@ -380,6 +380,23 @@ describe("/v1/clients", () => {
 		expect(res.status).toBe(400);
 	});
 
+	// RF-S1: campos de perfil inválidos (parseClientProfile) ainda 400 —
+	// cpf ausente/ignorado NÃO relaxa a validação do resto.
+	it("400 com campo de perfil inválido (nickname não-texto)", async () => {
+		const h = authed(uid());
+		await createdUser(h);
+		const res = await app.request("/v1/clients", {
+			method: "POST",
+			headers: { "content-type": "application/json", ...h },
+			body: JSON.stringify({
+				name: "Perfil Ruim",
+				phone_e164: "+551****8899",
+				nickname: 123,
+			}),
+		});
+		expect(res.status).toBe(400);
+	});
+
 	it("400 em id malformado", async () => {
 		const h = authed(uid());
 		await createdUser(h);

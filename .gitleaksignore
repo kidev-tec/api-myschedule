@@ -1,0 +1,6 @@
+# .gitleaksignore — baselines LEGÍTIMAS (RF-S11, SPEC-seguranca-lgpd).
+# Formato: <arquivo>:<linha>:<fingerprint do achado>
+# Só adicionar aqui o que foi revisado e confirmado como falso positivo
+# (ex.: chave pública Firebase do google-services.json — API key de cliente,
+# restrita, pública por design). Segredo REAL jamais entra aqui: rotacionar
+# (docs/SEGURANCA.md).

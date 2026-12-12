@@ -7,6 +7,7 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { adminCors } from "./middleware/admin-cors.js";
 import {
+	clientIp,
 	requirePlatformAdminFactory,
 	requireTenantActiveFactory,
 } from "./middleware/admin-guard.js";
@@ -38,7 +39,7 @@ import {
 } from "./routes/infrastructure.js";
 import { notificationRoutes } from "./routes/notifications.js";
 import { professionalLinkRoutes } from "./routes/professional-links.js";
-import { publicBookingRoutes } from "./routes/public-booking.js";
+import { publicBookingRoutes, rateLimited } from "./routes/public-booking.js";
 import { schoolRoutes } from "./routes/school.js";
 import { meRoutes, servicesRoutes } from "./routes/services.js";
 import { ticketRoutes } from "./routes/tickets.js";
@@ -60,6 +61,20 @@ export function createApp(opts: {
 
 	// CORS do painel admin: antes da auth (preflight vem sem token).
 	app.use("/v1/admin/*", adminCors(opts.corsOrigins));
+
+	// RF-S10 (SPEC-seguranca-lgpd, ADR-4): rate limit 60 req/min/IP nas
+	// rotas /v1/admin/* NÃO-GET (escrita). Login do painel é Firebase
+	// client-side — a API não vê tentativas; o controle real é aqui, antes
+	// do guard platform_admin. In-memory (1 instância de container).
+	app.use("/v1/admin/*", async (c, next) => {
+		if (c.req.method !== "GET") {
+			const ip = clientIp(c as never);
+			if (rateLimited(`admin:${ip}`, 60, 60_000)) {
+				return c.json({ error: "muitas tentativas, aguarde um minuto" }, 429);
+			}
+		}
+		return next();
+	});
 	// o site também cria a conta e faz a assinatura (o app das lojas não vende)
 	for (const path of ["/v1/auth/sync", "/v1/me", "/v1/billing/*"]) {
 		app.use(path, adminCors(opts.corsOrigins));

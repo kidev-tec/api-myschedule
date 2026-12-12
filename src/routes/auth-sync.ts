@@ -33,6 +33,8 @@ import {
 	users,
 	workingHours,
 } from "../db/schema.js";
+import { exportBusinessData } from "../domain/data-export.js";
+import { clientIp } from "../middleware/admin-guard.js";
 import {
 	cancelSubscription,
 	deleteAnnualPayment,
@@ -41,6 +43,7 @@ import {
 } from "../services/asaas.js";
 import { provisionUser } from "../services/provision-user.js";
 import type { AppEnv } from "../types.js";
+import { rateLimited } from "./public-booking.js";
 
 export { slugify } from "../services/provision-user.js";
 
@@ -49,6 +52,18 @@ export function authSyncRoutes(databaseUrl: string) {
 	const routes = new Hono<AppEnv>();
 
 	routes.post("/auth/sync", async (c) => {
+		// C19: 30 req/min/IP no 1º ponto do handler — o token já foi validado
+		// pelo middleware (barato); o caro é o upsert + provision. Limite
+		// antes de tocar o banco. 429 com Retry-After.
+		const ip = clientIp(c as never);
+		if (
+			process.env.NODE_ENV !== "test" &&
+			rateLimited(`authsync:${ip}`, 30, 60_000)
+		) {
+			return c.json({ error: "muitas tentativas, aguarde um minuto" }, 429, {
+				"Retry-After": "60",
+			});
+		}
 		const authUser = c.get("authUser");
 		const body = await c.req
 			.json()
@@ -110,6 +125,39 @@ export function authSyncRoutes(databaseUrl: string) {
 		});
 
 		return c.json(created, 201);
+	});
+
+	/**
+	 * GET /v1/me/export — exportação dos dados do titular (LGPD art. 18, II).
+	 *
+	 * Espelho exato das tabelas que o DELETE /auth/account apaga (cascade
+	 * FK). GET = leitura → isento do paywall. Rate limit 1/h por business
+	 * (dump full é pesado; art.18 não exige mais que 1 formato JSON).
+	 */
+	routes.get("/me/export", async (c) => {
+		const authUser = c.get("authUser");
+		const me = (
+			await db
+				.select({ id: users.id, businessId: users.businessId })
+				.from(users)
+				.where(eq(users.firebaseUid, authUser.uid))
+				.limit(1)
+		)[0];
+		if (!me) return c.json({ error: "Usuário não encontrado" }, 404);
+		if (rateLimited(`export:${me.businessId}`, 1, 3_600_000)) {
+			return c.json(
+				{
+					error:
+						"Exportação disponível 1 vez por hora. Tente novamente mais tarde.",
+				},
+				429,
+			);
+		}
+		const data = await exportBusinessData(db, me.businessId);
+		return c.json({
+			exported_at: new Date().toISOString(),
+			...data,
+		});
 	});
 
 	/**

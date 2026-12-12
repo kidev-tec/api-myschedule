@@ -19,6 +19,7 @@ import {
 	businesses,
 } from "../db/schema.js";
 import { effectiveStatus } from "../domain/access.js";
+import { hashIp } from "../domain/hash-ip.js";
 import {
 	buildPlans,
 	MIN_CENTS,
@@ -196,7 +197,7 @@ export function adminBillingRoutes(databaseUrl: string) {
 			targetType: "billing",
 			targetId,
 			metadata,
-			ip: clientIp(c),
+			ip: hashIp(clientIp(c)),
 		});
 	}
 

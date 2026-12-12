@@ -208,7 +208,7 @@ export async function subaccountStatus(cfg: SubaccountConfig, subKey: string) {
 export async function ensureCustomer(
 	cfg: SubaccountConfig,
 	subKey: string,
-	c: { name: string; cpfCnpj: string; externalReference: string },
+	c: { name: string; cpfCnpj?: string; externalReference: string },
 ) {
 	const found = await call<{ data?: { id: string }[] }>(
 		cfg,

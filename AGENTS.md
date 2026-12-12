@@ -133,3 +133,16 @@ src/
 - Mudança de arquitetura (transporte, persistência, auth)
 - Baixar threshold de cobertura/qualidade
 - Assumir requisito de produto que não está na spec
+
+## Segredos e agentes de IA (RF-S11 — SPEC-seguranca-lgpd)
+
+- Agentes NUNCA leem ou imprimem VALORES de `.env`/`.env.*` — só nomes de
+  chave. A API key do Firebase no `google-services.json` é pública por design
+  (restrita a clientes) e é a única exceção versionada.
+- Segredo exposto em transcript de IA, log, PR ou screenshot = **ROTACIONAR**
+  na origem e redeployar — ver runbook em `docs/SEGURANCA.md`.
+- Pre-commit roda `gitleaks protect --staged --redact` (binário local; CI roda
+  `gitleaks detect` no histórico completo). Falso positivo confirmado vai para
+  `.gitleaksignore` com justificativa; segredo real NUNCA.
+- Instalação local do gitleaks: binário em `~/.local/bin` (v8.30.1) — ver
+  `docs/SEGURANCA.md`.
