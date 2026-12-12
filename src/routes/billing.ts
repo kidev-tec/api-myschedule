@@ -31,6 +31,7 @@ import {
 	loadAsaasConfig,
 	updateCustomerCpf,
 } from "../services/asaas.js";
+import { SUBSCRIPTION_URL } from "../services/billing-notices.js";
 import { paidMonths } from "../services/billing-state.js";
 import { loadPlans, loadSettings } from "../services/plans.js";
 import {
@@ -259,6 +260,8 @@ export function billingRoutes(databaseUrl: string) {
 			effectiveStatus(biz) === "past_due";
 		return c.json({
 			status: effectiveStatus(biz),
+			// 0044: fonte única de onde a assinatura é gerenciada (RF-R5)
+			subscription_url: SUBSCRIPTION_URL,
 			plan: biz.plan,
 			paid_until: biz.paidUntil?.toISOString() ?? null,
 			price_cents: biz.planPriceCents,

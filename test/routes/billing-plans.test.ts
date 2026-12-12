@@ -1331,6 +1331,7 @@ describe("POST /v1/internal/billing-daily", () => {
 			checked: 0,
 			failed: 0,
 			notices: 2,
+			retention: { trial: 0, inactive: 0, churn: 0 },
 		});
 		expect(await (await daily()).json()).toMatchObject({ notices: 0 });
 		const rows = await sql`SELECT business_id, title FROM notifications

@@ -22,7 +22,9 @@ export type NotificationType =
 	| "link_accepted" // o outro lado aprovou
 	| "link_rejected" // o outro lado recusou
 	| "link_ended" // o outro lado encerrou o vínculo
-	| "aggregator_booking"; // agendamento de um profissional pelo link do agregador
+	| "aggregator_booking" // agendamento de um profissional pelo link do agregador
+	// 0044: retenção (trial, inatividade, churn)
+	| "retention";
 
 export async function notify(
 	databaseUrl: string,
