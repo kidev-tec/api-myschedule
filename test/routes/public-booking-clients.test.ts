@@ -68,9 +68,13 @@ afterAll(async () => {
 let hour = 8;
 function book(name: string, phone: string) {
 	resetRateLimit();
+	// DATA-01: o book valida working hours no fuso do business
+	// (America/Sao_Paulo, UTC-3) e a jornada é 08:00-20:00. Fixtures montam
+	// instantes em horário comercial BRT via UTC (hour+3hZ) — o runner do CI
+	// roda em UTC, onde setHours local cairia de madrugada BRT → 400.
 	const d = new Date();
-	d.setDate(d.getDate() + 3);
-	d.setHours(hour++, 0, 0, 0);
+	d.setUTCDate(d.getUTCDate() + 3);
+	d.setUTCHours(hour++ + 3, 0, 0, 0);
 	return app.request(`/p/${slug}/book`, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
