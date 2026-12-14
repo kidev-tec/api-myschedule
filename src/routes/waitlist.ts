@@ -138,6 +138,7 @@ export function waitlistRoutes(databaseUrl: string) {
 			return c.json(
 				{ error: "Muitas tentativas. Aguarde um minuto e tente de novo." },
 				429,
+				{ "Retry-After": "60" },
 			);
 		}
 		const page = await loadPage(db, c.req.param("slug"));

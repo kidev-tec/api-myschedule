@@ -277,9 +277,12 @@ describe("eventos que viram notificação", () => {
 		await sql`
       INSERT INTO working_hours (user_id, weekday, start_time, end_time)
       SELECT ${userA}, d, '08:00', '20:00' FROM generate_series(0, 6) d`;
+		// DATA-01: instantes em horário comercial BRT (13:00Z = 10:00
+		// America/Sao_Paulo) — o book valida working hours no fuso do
+		// business; runner do CI roda em UTC.
 		const d = new Date();
-		d.setDate(d.getDate() + 2);
-		d.setHours(10, 0, 0, 0);
+		d.setUTCDate(d.getUTCDate() + 2);
+		d.setUTCHours(13, 0, 0, 0);
 		const res = await app.request(`/p/${slugA}/book`, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
