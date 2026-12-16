@@ -149,7 +149,8 @@ export function professionalMetricsRoutes(databaseUrl: string) {
 		const occRows = (await db.execute(sql`
 						SELECT (starts_at AT TIME ZONE ${tz})::date::text AS day,
 							sum(CASE WHEN source <> 'block' THEN extract(epoch FROM (ends_at - starts_at)) / 60 ELSE 0 END)::int AS occupied,
-							sum(CASE WHEN source = 'block' THEN extract(epoch FROM (ends_at - starts_at)) / 60 ELSE 0 END)::int AS blocked
+							sum(CASE WHEN source = 'block' AND status IN ('pending', 'confirmed')
+					         THEN extract(epoch FROM (ends_at - starts_at)) / 60 ELSE 0 END)::int AS blocked
 			FROM appointments
 			WHERE business_id = ${biz}
 				AND status IN ('pending', 'confirmed', 'done')
@@ -164,11 +165,15 @@ export function professionalMetricsRoutes(databaseUrl: string) {
 		const occByDay = new Map(occRows.map((r) => [r.day, r]));
 
 		// ── F05.4/F05.8 atendimentos (D10) e clientes ──
+		// AC-02: done/sold/ticket/avg_per_client espelham o finance-reports (D10),
+		// que NÃO filtra cliente soft-deleted; o filtro deleted_at vale SÓ para as
+		// métricas de clientes F05.8 (active/new/returning) — achado F1 do QA.
 		const doneRows = (await db.execute(sql`
 			SELECT (a.starts_at AT TIME ZONE ${tz})::date::text AS day,
-			       a.client_id, a.price_cents
+			       a.client_id, a.price_cents,
+			       (cl.deleted_at IS NOT NULL) AS client_deleted
 			FROM appointments a
-			JOIN clients cl ON cl.id = a.client_id AND cl.deleted_at IS NULL
+			JOIN clients cl ON cl.id = a.client_id
 			WHERE a.business_id = ${biz}
 				AND a.status = 'done' AND a.source <> 'block'
 				AND (a.starts_at AT TIME ZONE ${tz})::date
@@ -176,9 +181,11 @@ export function professionalMetricsRoutes(databaseUrl: string) {
 			day: string;
 			client_id: string;
 			price_cents: number;
+			client_deleted: boolean;
 		}>;
 		const doneByDay = new Map<string, { count: number; sold: number }>();
 		const clientVisits = new Map<string, number>();
+		const doneClients = new Set<string>();
 		let doneCount = 0;
 		let sold = 0;
 		for (const r of doneRows) {
@@ -186,9 +193,13 @@ export function professionalMetricsRoutes(databaseUrl: string) {
 			d.count += 1;
 			d.sold += r.price_cents;
 			doneByDay.set(r.day, d);
-			clientVisits.set(r.client_id, (clientVisits.get(r.client_id) ?? 0) + 1);
 			doneCount += 1;
 			sold += r.price_cents;
+			doneClients.add(r.client_id);
+			// F05.8: métricas de clientes só para não-deletados
+			if (!r.client_deleted) {
+				clientVisits.set(r.client_id, (clientVisits.get(r.client_id) ?? 0) + 1);
+			}
 		}
 		const active = clientVisits.size;
 		let returning = 0;
@@ -256,7 +267,10 @@ export function professionalMetricsRoutes(databaseUrl: string) {
 				done_count: doneCount,
 				sold_cents: sold,
 				avg_ticket_cents: doneCount ? Math.round(sold / doneCount) : 0,
-				avg_per_client_cents: active ? Math.round(sold / active) : 0,
+				// AC-02: COUNT(DISTINCT client_id) dos done — igual ao finance-reports
+				avg_per_client_cents: doneClients.size
+					? Math.round(sold / doneClients.size)
+					: 0,
 			},
 			occupancy: {
 				available_minutes: available,

@@ -602,6 +602,68 @@ describe("cobertura adicional F05 (ramos vivos)", () => {
 	});
 });
 
+describe("AC-02 — cliente soft-deleted (achado F1 QA t_8f5973f3)", () => {
+	it("done/sold/ticket/avg_per_client espelham finance-reports; clientes F05.8 excluem deletado", async () => {
+		const f = await seed("sd1");
+		verifyMock.mockImplementation(async (t: string) => ({ uid: t }));
+		// soft-delete de C3 (tem done A4 D-5 na janela) — estado alcançável via DELETE /clients
+		await sqlx`UPDATE clients SET deleted_at = now() WHERE id = ${f.clients.C3 ?? ""}`;
+		const from = addDays(today, -6);
+		const qs = `?from=${from}&to=${today}`;
+		const pm = (await (await get(f.token, qs)).json()) as {
+			services: {
+				done_count: number;
+				sold_cents: number;
+				avg_ticket_cents: number;
+				avg_per_client_cents: number;
+			};
+			clients: { active: number };
+		};
+		const fin = (await (
+			await app.request(`/v1/finance/reports/summary${qs}`, {
+				headers: { Authorization: `Bearer ${f.token}` },
+			})
+		).json()) as {
+			done_count: number;
+			sold_cents: number;
+			avg_ticket_cents: number;
+			avg_per_client_cents: number;
+		};
+		// AC-02: espelho exato da fonte canônica D10
+		expect(pm.services.done_count).toBe(fin.done_count);
+		expect(pm.services.sold_cents).toBe(fin.sold_cents);
+		expect(pm.services.avg_ticket_cents).toBe(fin.avg_ticket_cents);
+		expect(pm.services.avg_per_client_cents).toBe(fin.avg_per_client_cents);
+		// valores absolutos (A1+A3+A4 = 3 done, 14000, ticket 4667, 3 clientes distintos)
+		expect(pm.services.done_count).toBe(3);
+		expect(pm.services.sold_cents).toBe(14000);
+		expect(pm.services.avg_ticket_cents).toBe(4667);
+		expect(pm.services.avg_per_client_cents).toBe(4667);
+		// F05.8: métricas de CLIENTES continuam excluindo soft-deleted
+		expect(pm.clients.active).toBe(2);
+	});
+});
+
+describe("F2 — blocked_minutes só conta block pending/confirmed (achado QA t_8f5973f3)", () => {
+	it("block com status done NÃO soma em blocked_minutes", async () => {
+		const f = await seed("f2b");
+		verifyMock.mockImplementation(async (t: string) => ({ uid: t }));
+		// block done D-2 120min: não pode somar (SPEC §4 F05.7 — só pending/confirmed)
+		await sqlx`INSERT INTO appointments (business_id, client_id, service_id, user_id,
+			starts_at, ends_at, occupied_until, status, source, price_cents, created_at)
+			VALUES (${f.businessId}, ${f.clients.C1 ?? ""}, ${f.services.S1 ?? ""}, ${f.u1},
+				${localAt(addDays(today, -2), 13)}, ${localAt(addDays(today, -2), 15)},
+				${localAt(addDays(today, -2), 15)}, 'done', 'block', 0, now())`;
+		const res = await get(f.token, `?from=${addDays(today, -6)}&to=${today}`);
+		expect(res.status).toBe(200);
+		const j = (await res.json()) as {
+			occupancy: { blocked_minutes: number };
+		};
+		// só A5 (block confirmed D-1, 120min) conta; block done de 120min fica fora
+		expect(j.occupancy.blocked_minutes).toBe(120);
+	});
+});
+
 afterAll(async () => {
 	const biz = sqlx`SELECT id FROM businesses WHERE name LIKE ${`${PREFIX} %`}`;
 	await sqlx`DELETE FROM transactions WHERE business_id IN (${biz})`;
