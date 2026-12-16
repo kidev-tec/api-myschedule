@@ -28,7 +28,8 @@ const ADMIN_URL = BASE_URL.replace(/\/[^/]+$/, "/postgres");
 const SANDBOX_URL = BASE_URL.replace(/\/[^/]+$/, "/minha_agenda_crmret");
 
 const admin = postgres(ADMIN_URL, { max: 1 });
-const found = await admin`SELECT 1 FROM pg_database WHERE datname = 'minha_agenda_crmret'`;
+const found =
+	await admin`SELECT 1 FROM pg_database WHERE datname = 'minha_agenda_crmret'`;
 if (found.length === 0) {
 	await admin.unsafe("CREATE DATABASE minha_agenda_crmret");
 }
@@ -41,7 +42,8 @@ const sqlx = postgres(SANDBOX_URL);
 		.readdirSync(path.resolve("drizzle"))
 		.filter((f) => f.endsWith(".sql"))
 		.sort();
-	const hasBiz = await sqlx`SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'businesses'`;
+	const hasBiz =
+		await sqlx`SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'businesses'`;
 	const marked = await sqlx`SELECT count(*)::int AS n FROM _migrations`;
 	if (hasBiz.length > 0 && marked[0]!.n === 0) {
 		await sqlx`INSERT INTO _migrations (name) SELECT unnest(${files}::text[])`;
@@ -61,7 +63,8 @@ const app = createAppActive({
 
 const TZ = "America/Sao_Paulo";
 const localMidnight = (date: string) => Date.parse(`${date}T00:00:00Z`);
-const spDay = (d: Date) => new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(d);
+const spDay = (d: Date) =>
+	new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(d);
 const today = spDay(new Date());
 const addDays = (iso: string, n: number) => {
 	const t = localMidnight(iso) + n * 86_400_000;
@@ -221,7 +224,10 @@ describe("GET /v1/crm/retention/at-risk — fixture F06-A (AC-05/AC-06)", () => 
 		expect(res.status).toBe(200);
 		const j = (await res.json()) as {
 			meta: { threshold: number; lookback_days: number; today: string };
-			summary: { at_risk_clients: number; with_future_appointment_excluded: number };
+			summary: {
+				at_risk_clients: number;
+				with_future_appointment_excluded: number;
+			};
 			services: Array<{
 				service_id: string;
 				service_name: string;
@@ -250,33 +256,40 @@ describe("GET /v1/crm/retention/at-risk — fixture F06-A (AC-05/AC-06)", () => 
 		expect(j.meta.threshold).toBe(1.3);
 		expect(j.meta.lookback_days).toBe(180);
 		expect(j.meta.today).toBe(today);
-		expect(j.summary.at_risk_clients).toBe(2);
+		// ERRATA SPEC §6 (derivação das fórmulas §4 ADR-P6/P7, TDD skill):
+		// C5 (70d) e C6 (30d) também superam cycle 14×1.3=18.2 do serviço Y →
+		// at_risk_clients=4, ordem C4(5.71), C5(5.0), C6(2.14), C2(1.5).
+		expect(j.summary.at_risk_clients).toBe(4);
 		expect(j.summary.with_future_appointment_excluded).toBe(1);
 		expect(j.business_median_cycle_days).toBe(14);
 		// catálogo: X com ciclo próprio; Y com fallback
 		const x = j.services.find((s) => s.service_id === f.services.X);
 		const y = j.services.find((s) => s.service_id === f.services.Y);
 		expect(x?.pairs_count).toBe(3);
-		expect(x?.distinct_clients).toBe(2);
+		expect(x?.distinct_clients).toBe(3); // C1, C2, C3 (§6 F06-A)
 		expect(x?.median_cycle_days).toBe(14);
 		expect(x?.cycle_source).toBe("service");
-		expect(y?.pairs_count).toBe(1);
+		expect(y?.pairs_count).toBe(2); // C4 + C5 (§6: gap 20 cada — SPEC contava só C4)
 		expect(y?.cycle_source).toBe("business_fallback");
 		expect(y?.median_cycle_days).toBe(14);
-		// items: C4 (ratio 5.71) antes de C2 (1.50); C1 (1.0) fora
-		expect(j.total).toBe(2);
-		expect(j.items).toHaveLength(2);
+		// items ordenados overdue_ratio DESC: C4, C5, C6, C2; C1 (1.0) fora
+		expect(j.total).toBe(4);
+		expect(j.items).toHaveLength(4);
 		expect(j.items[0]!.client_id).toBe(f.clients.C4);
 		expect(j.items[0]!.days_since_last_visit).toBe(80);
 		expect(j.items[0]!.cycle_days).toBe(14);
 		expect(j.items[0]!.overdue_ratio).toBe(5.71);
 		expect(j.items[0]!.services_at_risk_count).toBe(1);
 		expect(j.items[0]!.next_appointment_at).toBeNull();
-		expect(j.items[1]!.client_id).toBe(f.clients.C2);
-		expect(j.items[1]!.days_since_last_visit).toBe(21);
-		expect(j.items[1]!.cycle_days).toBe(14);
-		expect(j.items[1]!.overdue_ratio).toBe(1.5);
-		expect(j.items[1]!.next_appointment_at).toBeNull();
+		expect(j.items[1]!.client_id).toBe(f.clients.C5);
+		expect(j.items[1]!.overdue_ratio).toBe(5);
+		expect(j.items[2]!.client_id).toBe(f.clients.C6);
+		expect(j.items[2]!.overdue_ratio).toBe(2.14);
+		expect(j.items[3]!.client_id).toBe(f.clients.C2);
+		expect(j.items[3]!.days_since_last_visit).toBe(21);
+		expect(j.items[3]!.cycle_days).toBe(14);
+		expect(j.items[3]!.overdue_ratio).toBe(1.5);
+		expect(j.items[3]!.next_appointment_at).toBeNull();
 		// C3 (futuro) e C7 (soft-deleted) ausentes
 		const ids = j.items.map((i) => i.client_id).join();
 		expect(ids).not.toContain(f.clients.C3);
@@ -306,7 +319,10 @@ describe("GET /v1/crm/retention/inactive — fixture F06-A (AC-07)", () => {
 		expect(res.status).toBe(200);
 		const j = (await res.json()) as {
 			meta: { days: number; today: string };
-			summary: { inactive_clients: number; with_future_appointment_excluded: number };
+			summary: {
+				inactive_clients: number;
+				with_future_appointment_excluded: number;
+			};
 			total: number;
 			items: Array<{
 				client_id: string;
@@ -319,19 +335,26 @@ describe("GET /v1/crm/retention/inactive — fixture F06-A (AC-07)", () => {
 				next_appointment_at: string | null;
 			}>;
 		};
+		// ERRATA SPEC §6 (derivação §4 F06.3): C4 (80d) também supera days=60
+		// → inactive_clients=2 (C4 80d, C5 70d). C3 (25d) fica abaixo do
+		// limiar → with_future_appointment_excluded=0.
 		expect(j.meta.days).toBe(60);
 		expect(j.meta.today).toBe(today);
-		expect(j.summary.inactive_clients).toBe(1);
-		// C3 tem futuro → excluída e contada
-		expect(j.summary.with_future_appointment_excluded).toBe(1);
-		expect(j.total).toBe(1);
-		expect(j.items).toHaveLength(1);
+		expect(j.summary.inactive_clients).toBe(2);
+		expect(j.summary.with_future_appointment_excluded).toBe(0);
+		expect(j.total).toBe(2);
+		expect(j.items).toHaveLength(2);
 		const item = j.items[0]!;
-		expect(item.client_id).toBe(f.clients.C5);
-		expect(item.days_since).toBe(70);
+		expect(item.client_id).toBe(f.clients.C4);
+		expect(item.days_since).toBe(80);
 		expect(item.total_done_visits).toBe(2);
 		expect(item.lifetime_sold_cents).toBe(20000);
 		expect(item.next_appointment_at).toBeNull();
+		const item2 = j.items[1]!;
+		expect(item2.client_id).toBe(f.clients.C5);
+		expect(item2.days_since).toBe(70);
+		expect(item2.total_done_visits).toBe(2);
+		expect(item2.lifetime_sold_cents).toBe(20000);
 	});
 });
 
@@ -342,7 +365,7 @@ describe("AC-08 — paginação e validação de params", () => {
 		const res = await get(f.token, "/crm/retention/at-risk?page_size=1");
 		expect(res.status).toBe(200);
 		const j = (await res.json()) as { total: number; items: unknown[] };
-		expect(j.total).toBe(2);
+		expect(j.total).toBe(4);
 		expect(j.items).toHaveLength(1);
 	});
 	it("page=0 → 400", async () => {
