@@ -1,0 +1,388 @@
+/**
+ * TDD RED — SPEC-f05-f06 v2.0.0 (RF-03, RF-06; ACs AC-05..AC-08 + AC-01 auth).
+ * GET /v1/crm/retention/at-risk e /v1/crm/retention/inactive.
+ *
+ * Sandbox DB próprio (minha_agenda_crmret), fixture F06-A §6 (offsets de
+ * today local — ADR-P9). Firebase mockado; auth por users.firebase_uid.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import postgres from "postgres";
+import { afterAll, describe, expect, it, vi } from "vitest";
+
+const verifyMock = vi.hoisted(() => vi.fn());
+vi.mock("firebase-admin/auth", () => ({
+	getAuth: () => ({ verifyIdToken: verifyMock }),
+}));
+vi.mock("firebase-admin/app", () => ({
+	getApps: vi.fn(() => [{} as never]),
+}));
+
+import { createAppActive } from "../setup/active-sync.js";
+
+/** Sandbox: asserts absolutos exigem banco exclusivo (padrão admin-metrics). */
+const BASE_URL =
+	process.env.TEST_DATABASE_URL ??
+	"postgres://postgres:dev@localhost:5433/minha_agenda_dev";
+const ADMIN_URL = BASE_URL.replace(/\/[^/]+$/, "/postgres");
+const SANDBOX_URL = BASE_URL.replace(/\/[^/]+$/, "/minha_agenda_crmret");
+
+const admin = postgres(ADMIN_URL, { max: 1 });
+const found = await admin`SELECT 1 FROM pg_database WHERE datname = 'minha_agenda_crmret'`;
+if (found.length === 0) {
+	await admin.unsafe("CREATE DATABASE minha_agenda_crmret");
+}
+await admin.end();
+
+const sqlx = postgres(SANDBOX_URL);
+{
+	await sqlx`CREATE TABLE IF NOT EXISTS _migrations (name text PRIMARY KEY, applied_at timestamptz DEFAULT now())`;
+	const files = fs
+		.readdirSync(path.resolve("drizzle"))
+		.filter((f) => f.endsWith(".sql"))
+		.sort();
+	const hasBiz = await sqlx`SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'businesses'`;
+	const marked = await sqlx`SELECT count(*)::int AS n FROM _migrations`;
+	if (hasBiz.length > 0 && marked[0]!.n === 0) {
+		await sqlx`INSERT INTO _migrations (name) SELECT unnest(${files}::text[])`;
+	}
+	for (const f of files) {
+		const done = await sqlx`SELECT 1 FROM _migrations WHERE name = ${f}`;
+		if (done.length > 0) continue;
+		await sqlx.unsafe(fs.readFileSync(path.resolve("drizzle", f), "utf8"));
+		await sqlx`INSERT INTO _migrations (name) VALUES (${f})`;
+	}
+}
+
+const app = createAppActive({
+	databaseUrl: SANDBOX_URL,
+	firebaseProjectId: "test-project",
+});
+
+const TZ = "America/Sao_Paulo";
+const localMidnight = (date: string) => Date.parse(`${date}T00:00:00Z`);
+const spDay = (d: Date) => new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(d);
+const today = spDay(new Date());
+const addDays = (iso: string, n: number) => {
+	const t = localMidnight(iso) + n * 86_400_000;
+	return new Date(t).toISOString().slice(0, 10);
+};
+/** 12:00 local SP (UTC-3) do dia — hora do atendimentos done. */
+const noonSP = (iso: string) => new Date(localMidnight(iso) + 15 * 3_600_000);
+
+let seq = 0;
+const uid = () => `crm-${Date.now()}-${seq++}`;
+const PREFIX = "CrmRetention";
+
+type Fixture = {
+	token: string;
+	businessId: string;
+	clients: Record<string, string>;
+	services: Record<string, string>;
+};
+
+/**
+ * Seed do bloco F06-A §6. lookback 180. Serviços X/Y exclusivos deste
+ * bloco; appointments F05 NÃO existem aqui.
+ */
+async function seedF06A(): Promise<Fixture> {
+	const token = uid();
+	const [biz] = await sqlx<{ id: string }[]>`
+		INSERT INTO businesses (name, slug, subscription_status)
+		VALUES (${`${PREFIX} A ${token}`}, ${`crm-a-${token}`}, 'active')
+		RETURNING id`;
+	const businessId = biz!.id;
+	const [u] = await sqlx<{ id: string }[]>`
+		INSERT INTO users (business_id, firebase_uid, email, name, role)
+		VALUES (${businessId}, ${token}, ${`${token}@t.com`}, 'U1', 'owner')
+		RETURNING id`;
+	const userId = u!.id;
+	const mkClient = async (name: string) => {
+		const [c] = await sqlx<{ id: string }[]>`
+			INSERT INTO clients (business_id, name, phone_e164, marketing_consent)
+			VALUES (${businessId}, ${name}, ${`+55119876${String(1000 + seq++).slice(-4)}`}, ${seq % 2 === 0})
+			RETURNING id`;
+		return c!.id;
+	};
+	const mkService = async (name: string) => {
+		const [s] = await sqlx<{ id: string }[]>`
+			INSERT INTO services (business_id, name, duration_min, price_cents)
+			VALUES (${businessId}, ${name}, 60, 10000) RETURNING id`;
+		return s!.id;
+	};
+	const clients = {
+		C1: await mkClient("C1"),
+		C2: await mkClient("C2"),
+		C3: await mkClient("C3"),
+		C4: await mkClient("C4"),
+		C5: await mkClient("C5"),
+		C6: await mkClient("C6"),
+		C7: await mkClient("C7"),
+	};
+	const services = {
+		X: await mkService("Coloração"),
+		Y: await mkService("Corte"),
+	};
+	const done = (client: string, service: string, day: string) =>
+		sqlx`INSERT INTO appointments (business_id, client_id, service_id, user_id,
+			starts_at, ends_at, occupied_until, status, source, price_cents, created_at)
+			VALUES (${businessId}, ${client}, ${service}, ${userId},
+				${noonSP(day)}, ${new Date(noonSP(day).getTime() + 3_600_000)},
+				${new Date(noonSP(day).getTime() + 3_600_000)},
+				'done', 'app', 10000, now())`;
+	// X: C1 D-42/D-28/D-14; C2 D-35/D-21; C3 D-25
+	await done(clients.C1, services.X, addDays(today, -42));
+	await done(clients.C1, services.X, addDays(today, -28));
+	await done(clients.C1, services.X, addDays(today, -14));
+	await done(clients.C2, services.X, addDays(today, -35));
+	await done(clients.C2, services.X, addDays(today, -21));
+	await done(clients.C3, services.X, addDays(today, -25));
+	// C3: appointment futuro confirmado de X amanhã → excluído por futuro
+	await sqlx`INSERT INTO appointments (business_id, client_id, service_id, user_id,
+		starts_at, ends_at, occupied_until, status, source, price_cents, created_at)
+		VALUES (${businessId}, ${clients.C3}, ${services.X}, ${userId},
+			${noonSP(addDays(today, 1))}, ${new Date(noonSP(addDays(today, 1)).getTime() + 3_600_000)},
+			${new Date(noonSP(addDays(today, 1)).getTime() + 3_600_000)},
+			'confirmed', 'app', 10000, now())`;
+	// Y: C4 D-100/D-80 (gap 20; pairs 1 < 3 → fallback)
+	await done(clients.C4, services.Y, addDays(today, -100));
+	await done(clients.C4, services.Y, addDays(today, -80));
+	// Inativos: C5 D-70 (2 visits, lifetime 20000); C6 D-30 (não); C3 futuro
+	await done(clients.C5, services.Y, addDays(today, -90));
+	await done(clients.C5, services.Y, addDays(today, -70));
+	await done(clients.C6, services.Y, addDays(today, -30));
+	// C7 soft-deleted: done D-90 → NUNCA listado/contado
+	await done(clients.C7, services.Y, addDays(today, -90));
+	await sqlx`UPDATE clients SET deleted_at = now() WHERE id = ${clients.C7}`;
+
+	return { token, businessId, clients, services };
+}
+
+/** Fixture dedicada AC-05: gaps [10,20,30,40] → mediana par 25.0. */
+async function seedMedianPair(): Promise<Fixture> {
+	const token = uid();
+	const [biz] = await sqlx<{ id: string }[]>`
+		INSERT INTO businesses (name, slug, subscription_status)
+		VALUES (${`${PREFIX} MP ${token}`}, ${`crm-mp-${token}`}, 'active')
+		RETURNING id`;
+	const businessId = biz!.id;
+	const [u] = await sqlx<{ id: string }[]>`
+		INSERT INTO users (business_id, firebase_uid, email, name, role)
+		VALUES (${businessId}, ${token}, ${`${token}@t.com`}, 'U1', 'owner')
+		RETURNING id`;
+	const userId = u!.id;
+	const [c] = await sqlx<{ id: string }[]>`
+		INSERT INTO clients (business_id, name, phone_e164)
+		VALUES (${businessId}, 'MP1', '+551198760002') RETURNING id`;
+	const [s] = await sqlx<{ id: string }[]>`
+		INSERT INTO services (business_id, name, duration_min, price_cents)
+		VALUES (${businessId}, 'MP Serviço', 60, 10000) RETURNING id`;
+	// 5 done → gaps 10,20,30,40; último hoje (days_since 0, sem risco)
+	const days = [0, -40, -70, -90, -100];
+	for (const d of days) {
+		await sqlx`INSERT INTO appointments (business_id, client_id, service_id, user_id,
+			starts_at, ends_at, occupied_until, status, source, price_cents, created_at)
+			VALUES (${businessId}, ${c!.id}, ${s!.id}, ${userId},
+				${noonSP(addDays(today, d))}, ${new Date(noonSP(addDays(today, d)).getTime() + 3_600_000)},
+				${new Date(noonSP(addDays(today, d)).getTime() + 3_600_000)},
+				'done', 'app', 10000, now())`;
+	}
+	return {
+		token,
+		businessId,
+		clients: { MP1: c!.id },
+		services: { MPS: s!.id },
+	};
+}
+
+const get = (token: string, path: string) =>
+	app.request(`/v1${path}`, { headers: { Authorization: `Bearer ${token}` } });
+
+describe("GET /v1/crm/retention/at-risk — AC-01 (auth/validação)", () => {
+	it("sem token → 401", async () => {
+		const res = await app.request("/v1/crm/retention/at-risk");
+		expect(res.status).toBe(401);
+	});
+	it("token válido sem espelho users → 403 'usuário não sincronizado'", async () => {
+		verifyMock.mockImplementationOnce(async (t: string) => ({ uid: t }));
+		const res = await get(uid(), "/crm/retention/at-risk");
+		expect(res.status).toBe(403);
+		expect(((await res.json()) as { error: string }).error).toBe(
+			"usuário não sincronizado",
+		);
+	});
+});
+
+describe("GET /v1/crm/retention/at-risk — fixture F06-A (AC-05/AC-06)", () => {
+	it("catálogo de ciclos + at-risk ordenado por overdue_ratio DESC", async () => {
+		const f = await seedF06A();
+		verifyMock.mockImplementation(async (t: string) => ({ uid: t }));
+		const res = await get(f.token, "/crm/retention/at-risk");
+		expect(res.status).toBe(200);
+		const j = (await res.json()) as {
+			meta: { threshold: number; lookback_days: number; today: string };
+			summary: { at_risk_clients: number; with_future_appointment_excluded: number };
+			services: Array<{
+				service_id: string;
+				service_name: string;
+				pairs_count: number;
+				distinct_clients: number;
+				median_cycle_days: number;
+				cycle_source: string;
+			}>;
+			business_median_cycle_days: number;
+			total: number;
+			items: Array<{
+				client_id: string;
+				name: string;
+				phone_e164: string;
+				marketing_consent: boolean;
+				last_visit_date: string;
+				service_id: string;
+				service_name: string;
+				cycle_days: number;
+				days_since_last_visit: number;
+				overdue_ratio: number;
+				services_at_risk_count: number;
+				next_appointment_at: string | null;
+			}>;
+		};
+		expect(j.meta.threshold).toBe(1.3);
+		expect(j.meta.lookback_days).toBe(180);
+		expect(j.meta.today).toBe(today);
+		expect(j.summary.at_risk_clients).toBe(2);
+		expect(j.summary.with_future_appointment_excluded).toBe(1);
+		expect(j.business_median_cycle_days).toBe(14);
+		// catálogo: X com ciclo próprio; Y com fallback
+		const x = j.services.find((s) => s.service_id === f.services.X);
+		const y = j.services.find((s) => s.service_id === f.services.Y);
+		expect(x?.pairs_count).toBe(3);
+		expect(x?.distinct_clients).toBe(2);
+		expect(x?.median_cycle_days).toBe(14);
+		expect(x?.cycle_source).toBe("service");
+		expect(y?.pairs_count).toBe(1);
+		expect(y?.cycle_source).toBe("business_fallback");
+		expect(y?.median_cycle_days).toBe(14);
+		// items: C4 (ratio 5.71) antes de C2 (1.50); C1 (1.0) fora
+		expect(j.total).toBe(2);
+		expect(j.items).toHaveLength(2);
+		expect(j.items[0]!.client_id).toBe(f.clients.C4);
+		expect(j.items[0]!.days_since_last_visit).toBe(80);
+		expect(j.items[0]!.cycle_days).toBe(14);
+		expect(j.items[0]!.overdue_ratio).toBe(5.71);
+		expect(j.items[0]!.services_at_risk_count).toBe(1);
+		expect(j.items[0]!.next_appointment_at).toBeNull();
+		expect(j.items[1]!.client_id).toBe(f.clients.C2);
+		expect(j.items[1]!.days_since_last_visit).toBe(21);
+		expect(j.items[1]!.cycle_days).toBe(14);
+		expect(j.items[1]!.overdue_ratio).toBe(1.5);
+		expect(j.items[1]!.next_appointment_at).toBeNull();
+		// C3 (futuro) e C7 (soft-deleted) ausentes
+		const ids = j.items.map((i) => i.client_id).join();
+		expect(ids).not.toContain(f.clients.C3);
+		expect(ids).not.toContain(f.clients.C7);
+	});
+	it("mediana par [10,20,30,40] → 25.0 (AC-05 fixture dedicada)", async () => {
+		const f = await seedMedianPair();
+		verifyMock.mockImplementation(async (t: string) => ({ uid: t }));
+		const res = await get(f.token, "/crm/retention/at-risk");
+		expect(res.status).toBe(200);
+		const j = (await res.json()) as {
+			services: Array<{ median_cycle_days: number; pairs_count: number }>;
+			items: unknown[];
+		};
+		expect(j.services).toHaveLength(1);
+		expect(j.services[0]!.pairs_count).toBe(4);
+		expect(j.services[0]!.median_cycle_days).toBe(25);
+		expect(j.items).toHaveLength(0);
+	});
+});
+
+describe("GET /v1/crm/retention/inactive — fixture F06-A (AC-07)", () => {
+	it("C5 (70d, sem futuro) listada com lifetime; C6/C3/C7 fora", async () => {
+		const f = await seedF06A();
+		verifyMock.mockImplementation(async (t: string) => ({ uid: t }));
+		const res = await get(f.token, "/crm/retention/inactive");
+		expect(res.status).toBe(200);
+		const j = (await res.json()) as {
+			meta: { days: number; today: string };
+			summary: { inactive_clients: number; with_future_appointment_excluded: number };
+			total: number;
+			items: Array<{
+				client_id: string;
+				name: string;
+				last_visit_date: string;
+				days_since: number;
+				last_service_name: string;
+				total_done_visits: number;
+				lifetime_sold_cents: number;
+				next_appointment_at: string | null;
+			}>;
+		};
+		expect(j.meta.days).toBe(60);
+		expect(j.meta.today).toBe(today);
+		expect(j.summary.inactive_clients).toBe(1);
+		// C3 tem futuro → excluída e contada
+		expect(j.summary.with_future_appointment_excluded).toBe(1);
+		expect(j.total).toBe(1);
+		expect(j.items).toHaveLength(1);
+		const item = j.items[0]!;
+		expect(item.client_id).toBe(f.clients.C5);
+		expect(item.days_since).toBe(70);
+		expect(item.total_done_visits).toBe(2);
+		expect(item.lifetime_sold_cents).toBe(20000);
+		expect(item.next_appointment_at).toBeNull();
+	});
+});
+
+describe("AC-08 — paginação e validação de params", () => {
+	it("page_size=1 → total íntegro, items.length=1", async () => {
+		const f = await seedF06A();
+		verifyMock.mockImplementation(async (t: string) => ({ uid: t }));
+		const res = await get(f.token, "/crm/retention/at-risk?page_size=1");
+		expect(res.status).toBe(200);
+		const j = (await res.json()) as { total: number; items: unknown[] };
+		expect(j.total).toBe(2);
+		expect(j.items).toHaveLength(1);
+	});
+	it("page=0 → 400", async () => {
+		const f = await seedF06A();
+		verifyMock.mockImplementation(async (t: string) => ({ uid: t }));
+		const res = await get(f.token, "/crm/retention/at-risk?page=0");
+		expect(res.status).toBe(400);
+	});
+	it("page_size=101 → 400", async () => {
+		const f = await seedF06A();
+		verifyMock.mockImplementation(async (t: string) => ({ uid: t }));
+		const res = await get(f.token, "/crm/retention/at-risk?page_size=101");
+		expect(res.status).toBe(400);
+	});
+	it("threshold=0.5 → 400", async () => {
+		const f = await seedF06A();
+		verifyMock.mockImplementation(async (t: string) => ({ uid: t }));
+		const res = await get(f.token, "/crm/retention/at-risk?threshold=0.5");
+		expect(res.status).toBe(400);
+	});
+	it("days=10 (inactive) → 400", async () => {
+		const f = await seedF06A();
+		verifyMock.mockImplementation(async (t: string) => ({ uid: t }));
+		const res = await get(f.token, "/crm/retention/inactive?days=10");
+		expect(res.status).toBe(400);
+	});
+	it("lookback_days=10 → 400", async () => {
+		const f = await seedF06A();
+		verifyMock.mockImplementation(async (t: string) => ({ uid: t }));
+		const res = await get(f.token, "/crm/retention/at-risk?lookback_days=10");
+		expect(res.status).toBe(400);
+	});
+});
+
+afterAll(async () => {
+	const biz = sqlx`SELECT id FROM businesses WHERE name LIKE ${`${PREFIX} %`}`;
+	await sqlx`DELETE FROM appointments WHERE business_id IN (${biz})`;
+	await sqlx`DELETE FROM clients WHERE business_id IN (${biz})`;
+	await sqlx`DELETE FROM services WHERE business_id IN (${biz})`;
+	await sqlx`DELETE FROM users WHERE business_id IN (${biz})`;
+	await sqlx`DELETE FROM businesses WHERE id IN (${biz})`;
+	await sqlx.end();
+});
