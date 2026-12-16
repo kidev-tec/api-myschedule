@@ -260,7 +260,10 @@ export function crmRetentionRoutes(databaseUrl: string) {
 		let excludedByFuture = 0;
 		const excludedClients = new Set<string>();
 		for (const [key, last] of lastDoneByPair) {
-			const [clientId, serviceId] = key.split("|");
+			const parts = key.split("|");
+			const clientId = parts[0];
+			const serviceId = parts[1];
+			if (!clientId || !serviceId) continue;
 			const cycle = serviceCycle.get(serviceId)?.days ?? businessMedian;
 			if (cycle <= 0) continue;
 			const daysSince = (todayMs - Date.parse(last.day)) / dayMs;
