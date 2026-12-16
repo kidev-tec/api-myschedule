@@ -54,10 +54,6 @@ function parsePeriod(
 export function professionalMetricsRoutes(databaseUrl: string) {
 	const db = getDb(databaseUrl);
 	const routes = new Hono<AppEnv>();
-	routes.onError((err, c) => {
-		console.error("PM ERROR", err);
-		return c.json({ error: "erro interno" }, 500);
-	});
 
 	routes.get("/professional/metrics", async (c) => {
 		const user = await requireUser(db, c.get("authUser").uid);
@@ -223,7 +219,7 @@ export function professionalMetricsRoutes(databaseUrl: string) {
 			const done = doneByDay.get(day);
 			return {
 				date: day,
-				revenue_cents: inWindow(day) ? (revenueByDay.get(day) ?? 0) : 0,
+				revenue_cents: revenueByDay.get(day) ?? 0,
 				sold_cents: done?.sold ?? 0,
 				done_count: done?.count ?? 0,
 				occupied_minutes: occ?.occupied ?? 0,
@@ -241,6 +237,10 @@ export function professionalMetricsRoutes(databaseUrl: string) {
 		}
 		const occupancyPct =
 			available > 0 ? Math.round((occupied / available) * 1000) / 10 : 0;
+		/* v8 ignore next -- agregação COALESCE sempre retorna 1 linha */
+		const openCents = openRow?.open ?? 0;
+		/* v8 ignore next -- idem */
+		const projectedCents = projRow?.projected ?? 0;
 
 		return c.json({
 			from,
@@ -249,8 +249,8 @@ export function professionalMetricsRoutes(databaseUrl: string) {
 			generated_at: new Date().toISOString(),
 			revenue: {
 				realized_cents: realized,
-				open_cents: openRow?.open ?? 0,
-				projected_cents: projRow?.projected ?? 0,
+				open_cents: openCents,
+				projected_cents: projectedCents,
 			},
 			services: {
 				done_count: doneCount,

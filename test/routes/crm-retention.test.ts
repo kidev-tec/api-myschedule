@@ -200,10 +200,23 @@ async function seedMedianPair(): Promise<Fixture> {
 				${new Date(noonSP(addDays(today, d)).getTime() + 3_600_000)},
 				'done', 'app', 10000, now())`;
 	}
+	// MP2: par fora do lookback (done D-200/D-190) → gap NÃO entra na amostra;
+	// last done D-190 → at-risk com cycle 25 (190/25 = 7.6)
+	const [c2] = await sqlx<{ id: string }[]>`
+		INSERT INTO clients (business_id, name, phone_e164)
+		VALUES (${businessId}, 'MP2', '+551198760003') RETURNING id`;
+	for (const d of [-190, -200]) {
+		await sqlx`INSERT INTO appointments (business_id, client_id, service_id, user_id,
+			starts_at, ends_at, occupied_until, status, source, price_cents, created_at)
+			VALUES (${businessId}, ${c2!.id}, ${s!.id}, ${userId},
+				${noonSP(addDays(today, d))}, ${new Date(noonSP(addDays(today, d)).getTime() + 3_600_000)},
+				${new Date(noonSP(addDays(today, d)).getTime() + 3_600_000)},
+				'done', 'app', 10000, now())`;
+	}
 	return {
 		token,
 		businessId,
-		clients: { MP1: c!.id },
+		clients: { MP1: c!.id, MP2: c2!.id },
 		services: { MPS: s!.id },
 	};
 }
@@ -312,12 +325,15 @@ describe("GET /v1/crm/retention/at-risk — fixture F06-A (AC-05/AC-06)", () => 
 		expect(res.status).toBe(200);
 		const j = (await res.json()) as {
 			services: Array<{ median_cycle_days: number; pairs_count: number }>;
-			items: unknown[];
+			items: Array<{ client_id: string; overdue_ratio: number }>;
 		};
 		expect(j.services).toHaveLength(1);
 		expect(j.services[0]!.pairs_count).toBe(4);
 		expect(j.services[0]!.median_cycle_days).toBe(25);
-		expect(j.items).toHaveLength(0);
+		// MP2 (gap fora do lookback, last done D-190) → at-risk ratio 7.6
+		expect(j.items).toHaveLength(1);
+		expect(j.items[0]!.client_id).toBe(f.clients.MP2);
+		expect(j.items[0]!.overdue_ratio).toBe(7.6);
 	});
 });
 
@@ -407,6 +423,84 @@ describe("AC-08 — paginação e validação de params", () => {
 		verifyMock.mockImplementation(async (t: string) => ({ uid: t }));
 		const res = await get(f.token, "/crm/retention/at-risk?lookback_days=10");
 		expect(res.status).toBe(400);
+	});
+	it("threshold não-numérico → 400", async () => {
+		const f = await seedF06A();
+		verifyMock.mockImplementation(async (t: string) => ({ uid: t }));
+		const res = await get(f.token, "/crm/retention/at-risk?threshold=abc");
+		expect(res.status).toBe(400);
+	});
+	it("threshold acima do máximo (3.5) → 400", async () => {
+		const f = await seedF06A();
+		verifyMock.mockImplementation(async (t: string) => ({ uid: t }));
+		const res = await get(f.token, "/crm/retention/at-risk?threshold=3.5");
+		expect(res.status).toBe(400);
+	});
+	it("days acima do máximo (400) → 400", async () => {
+		const f = await seedF06A();
+		verifyMock.mockImplementation(async (t: string) => ({ uid: t }));
+		const res = await get(f.token, "/crm/retention/inactive?days=400");
+		expect(res.status).toBe(400);
+	});
+	it("inactive page=0 → 400", async () => {
+		const f = await seedF06A();
+		verifyMock.mockImplementation(async (t: string) => ({ uid: t }));
+		const res = await get(f.token, "/crm/retention/inactive?page=0");
+		expect(res.status).toBe(400);
+	});
+	it("threshold válido explícito (2.0) → 200 (C4 5.71 > 2.0 continua; C2 sai)", async () => {
+		const f = await seedF06A();
+		verifyMock.mockImplementation(async (t: string) => ({ uid: t }));
+		const res = await get(f.token, "/crm/retention/at-risk?threshold=2.0");
+		expect(res.status).toBe(200);
+		const j = (await res.json()) as {
+			total: number;
+			items: Array<{ client_id: string }>;
+		};
+		// ciclo 14 × 2.0 = 28: C4 (80), C5 (70) e C6 (30) ficam; C2 (21) sai
+		expect(j.total).toBe(3);
+		expect(j.items.map((i) => i.client_id)).toEqual([
+			f.clients.C4,
+			f.clients.C5,
+			f.clients.C6,
+		]);
+	});
+	it("inactive: cliente antigo COM appointment futuro → excluído e contado", async () => {
+		const f = await seedF06A();
+		verifyMock.mockImplementation(async (t: string) => ({ uid: t }));
+		await sqlx`INSERT INTO clients (business_id, name, phone_e164)
+			VALUES (${f.businessId}, 'C8', '+551198760008') RETURNING id`;
+		const [c8] = await sqlx<{ id: string }[]>`
+			SELECT id FROM clients WHERE business_id = ${f.businessId} AND name = 'C8'`;
+		const c8id = c8?.id ?? "";
+		const [u] = await sqlx<{ id: string }[]>`
+			SELECT id FROM users WHERE business_id = ${f.businessId} LIMIT 1`;
+		const userId = u?.id ?? "";
+		await sqlx`INSERT INTO appointments (business_id, client_id, service_id, user_id,
+			starts_at, ends_at, occupied_until, status, source, price_cents, created_at)
+			VALUES (${f.businessId}, ${c8id}, ${f.services.Y ?? ""}, ${userId},
+				${noonSP(addDays(today, -100))}, ${new Date(noonSP(addDays(today, -100)).getTime() + 3_600_000)},
+				${new Date(noonSP(addDays(today, -100)).getTime() + 3_600_000)},
+				'done', 'app', 10000, now())`;
+		await sqlx`INSERT INTO appointments (business_id, client_id, service_id, user_id,
+			starts_at, ends_at, occupied_until, status, source, price_cents, created_at)
+			VALUES (${f.businessId}, ${c8id}, ${f.services.Y ?? ""}, ${userId},
+				${noonSP(addDays(today, 2))}, ${new Date(noonSP(addDays(today, 2)).getTime() + 3_600_000)},
+				${new Date(noonSP(addDays(today, 2)).getTime() + 3_600_000)},
+				'confirmed', 'app', 10000, now())`;
+		const res = await get(f.token, "/crm/retention/inactive");
+		expect(res.status).toBe(200);
+		const j = (await res.json()) as {
+			summary: {
+				inactive_clients: number;
+				with_future_appointment_excluded: number;
+			};
+			total: number;
+			items: Array<{ client_id: string }>;
+		};
+		expect(j.total).toBe(2); // C4, C5 — C8 excluída por futuro
+		expect(j.summary.with_future_appointment_excluded).toBe(1);
+		expect(j.items.map((i) => i.client_id)).not.toContain(c8id);
 	});
 });
 

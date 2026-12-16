@@ -544,6 +544,64 @@ describe("AC-04 — isolamento multi-tenant (fixture B)", () => {
 	});
 });
 
+describe("cobertura adicional F05 (ramos vivos)", () => {
+	it("from > to → 400", async () => {
+		const f = await seed("v3");
+		verifyMock.mockImplementation(async (t: string) => ({ uid: t }));
+		const res = await get(f.token, `?from=${today}&to=${addDays(today, -1)}`);
+		expect(res.status).toBe(400);
+		expect(((await res.json()) as { error: string }).error).toBe(
+			"A data inicial deve ser antes da final",
+		);
+	});
+	it("janela D-2..D-0: receita fora da janela excluída, 1 cliente ativo", async () => {
+		const f = await seed("w1");
+		verifyMock.mockImplementation(async (t: string) => ({ uid: t }));
+		const res = await get(f.token, `?from=${addDays(today, -2)}&to=${today}`);
+		expect(res.status).toBe(200);
+		const j = (await res.json()) as {
+			revenue: { realized_cents: number };
+			services: { done_count: number; sold_cents: number };
+			occupancy: { occupied_minutes: number; blocked_minutes: number };
+			clients: {
+				active: number;
+				new: number;
+				returning: number;
+				recurrence_pct: number;
+			};
+		};
+		expect(j.revenue.realized_cents).toBe(6000); // só T3 (D-2); T1/T2/T4 fora
+		expect(j.services.done_count).toBe(1); // A3
+		expect(j.services.sold_cents).toBe(6000);
+		expect(j.occupancy.occupied_minutes).toBe(90); // A3
+		expect(j.occupancy.blocked_minutes).toBe(120); // A5 (D-1)
+		expect(j.clients.active).toBe(1); // C2
+		expect(j.clients.new).toBe(1);
+		expect(j.clients.returning).toBe(0);
+		expect(j.clients.recurrence_pct).toBe(0);
+	});
+	it("cliente com 2 done na janela → returning=1, pct 33.3", async () => {
+		const f = await seed("w2");
+		verifyMock.mockImplementation(async (t: string) => ({ uid: t }));
+		await sqlx`INSERT INTO appointments (business_id, client_id, service_id, user_id,
+			starts_at, ends_at, occupied_until, status, source, price_cents, created_at)
+			VALUES (${f.businessId}, ${f.clients.C1 ?? ""}, ${f.services.S1 ?? ""}, ${f.u1},
+				${localAt(addDays(today, -1), 13)}, ${localAt(addDays(today, -1), 14)},
+				${localAt(addDays(today, -1), 14)}, 'done', 'app', 1000, now())`;
+		const res = await get(f.token, `?from=${addDays(today, -6)}&to=${today}`);
+		expect(res.status).toBe(200);
+		const j = (await res.json()) as {
+			services: { done_count: number; sold_cents: number };
+			clients: { active: number; returning: number; recurrence_pct: number };
+		};
+		expect(j.services.done_count).toBe(4);
+		expect(j.services.sold_cents).toBe(15000);
+		expect(j.clients.active).toBe(3);
+		expect(j.clients.returning).toBe(1);
+		expect(j.clients.recurrence_pct).toBe(33.3);
+	});
+});
+
 afterAll(async () => {
 	const biz = sqlx`SELECT id FROM businesses WHERE name LIKE ${`${PREFIX} %`}`;
 	await sqlx`DELETE FROM transactions WHERE business_id IN (${biz})`;
