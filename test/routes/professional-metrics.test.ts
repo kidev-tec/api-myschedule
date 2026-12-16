@@ -197,7 +197,7 @@ async function seed(prefix: string): Promise<Fixture> {
 		user: u1,
 		day: D(-2),
 		h1: 9,
-		h2: 10,
+		h2: 10.5,
 		status: "done",
 		price: 6000,
 		client: clients.C2,
@@ -206,7 +206,7 @@ async function seed(prefix: string): Promise<Fixture> {
 		user: u2,
 		day: D(-5),
 		h1: 8,
-		h2: 9,
+		h2: 9.5,
 		status: "done",
 		price: 3000,
 		client: clients.C3,
@@ -517,7 +517,12 @@ describe("AC-04 — isolamento multi-tenant (fixture B)", () => {
 			Record<string, unknown>
 		>;
 		const [ja, jb] = await Promise.all([ra, rb]);
-		expect(ja).toEqual(jb);
+		const strip = (o: { generated_at?: string }) => {
+			const { generated_at, ...rest } = o;
+			void generated_at;
+			return rest;
+		};
+		expect(strip(ja)).toEqual(strip(jb));
 
 		// IDs de A não podem aparecer na resposta de B (stringify sweep)
 		const sb = JSON.stringify(jb);

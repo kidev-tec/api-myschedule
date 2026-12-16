@@ -39,6 +39,7 @@ import {
 } from "./routes/infrastructure.js";
 import { notificationRoutes } from "./routes/notifications.js";
 import { professionalLinkRoutes } from "./routes/professional-links.js";
+import { professionalMetricsRoutes } from "./routes/professional-metrics.js";
 import { publicBookingRoutes, rateLimited } from "./routes/public-booking.js";
 import { schoolRoutes } from "./routes/school.js";
 import { meRoutes, servicesRoutes } from "./routes/services.js";
@@ -179,6 +180,7 @@ export function createApp(opts: {
 	app.route("/v1", financeExpenseRoutes(opts.databaseUrl));
 	app.route("/v1", financeCashRoutes(opts.databaseUrl));
 	app.route("/v1", financeReportRoutes(opts.databaseUrl));
+	app.route("/v1", professionalMetricsRoutes(opts.databaseUrl));
 	app.route("/v1", financeCashflowRoutes(opts.databaseUrl));
 	app.route("/v1", financeOnlineRoutes(opts.databaseUrl));
 	app.route("/v1/appointments", appointmentRoutes(opts.databaseUrl));
