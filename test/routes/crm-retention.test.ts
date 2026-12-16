@@ -18,7 +18,17 @@ vi.mock("firebase-admin/app", () => ({
 	getApps: vi.fn(() => [{} as never]),
 }));
 
+import { openApiSpec } from "../../src/openapi.js";
 import { createAppActive } from "../setup/active-sync.js";
+
+describe("AC-11 — contratos documentados no OpenAPI (docs.ts)", () => {
+	it("as 3 operações F05/F06 aparecem na spec servida", () => {
+		const documented = Object.keys(openApiSpec.paths);
+		expect(documented).toContain("/v1/professional/metrics");
+		expect(documented).toContain("/v1/crm/retention/at-risk");
+		expect(documented).toContain("/v1/crm/retention/inactive");
+	});
+});
 
 /** Sandbox: asserts absolutos exigem banco exclusivo (padrão admin-metrics). */
 const BASE_URL =
