@@ -47,6 +47,7 @@ import {
 } from "../domain/duration.js";
 import { phoneDigitsBr, phoneMatchKeys } from "../domain/phone-br.js";
 import { proLabel } from "../domain/pro-label.js";
+import { publicOrigin } from "../domain/public-origin.js";
 import { kitItemsFor, resolveCombo } from "../domain/service-kits.js";
 import { notify } from "../services/notify.js";
 import {
@@ -699,7 +700,7 @@ export function publicBookingRoutes(databaseUrl: string) {
 		}
 		// og:image/og:url exigem URL ABSOLUTA (crawler do WhatsApp não resolve
 		// caminho relativo — pitfall B8). Origem vem do próprio request.
-		const origin = new URL(c.req.url).origin;
+		const origin = publicOrigin(c);
 		return c.html(
 			publicPageHtml(slug, origin, loaded?.biz.businessType, bizName, hasLogo),
 		);

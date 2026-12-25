@@ -10,7 +10,15 @@
  */
 
 import postgres from "postgres";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 
 const verifyMock = vi.hoisted(() => vi.fn());
 
@@ -108,4 +116,39 @@ describe("GET /p/:slug — OG tags + logo (B8)", () => {
 		expect(html).toContain("Agende online");
 		expect(html).not.toContain("og:image");
 	});
+});
+
+describe("GET /p/:slug — origem https em produção (AC-H5)", () => {
+	afterEach(() => {
+		vi.unstubAllEnvs();
+	});
+
+	it.each([true, false])(
+		"logo=%s: og:url/og:image usam PUBLIC_BASE_URL e ignoram Host/X-Forwarded-*",
+		async (withLogo) => {
+			const { slug } = await makeBusiness(withLogo);
+			vi.stubEnv("NODE_ENV", "production");
+			vi.stubEnv("PUBLIC_BASE_URL", "https://x.test");
+			const plain = await (await app.request(`/p/${slug}`)).text();
+			const forged = await (
+				await app.request(`http://evil.test/p/${slug}`, {
+					headers: {
+						host: "evil.test",
+						"x-forwarded-host": "evil.test",
+						"x-forwarded-proto": "http",
+						forwarded: "host=evil.test;proto=http",
+					},
+				})
+			).text();
+			expect(forged).toBe(plain);
+			expect(plain).toContain(`og:url" content="https://x.test/p/${slug}"`);
+			if (withLogo) {
+				expect(plain).toContain(
+					`og:image" content="https://x.test/v1/businesses/${slug}/logo"`,
+				);
+			}
+			expect(plain).not.toContain("evil.test");
+			expect(plain).not.toContain("http://localhost");
+		},
+	);
 });

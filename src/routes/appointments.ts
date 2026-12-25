@@ -52,6 +52,7 @@ import {
 	isValidCents,
 	paymentStatus,
 } from "../domain/payment-status.js";
+import { publicOrigin } from "../domain/public-origin.js";
 import { startsOnOrBeforeToday } from "../domain/schedule-day.js";
 import { resolveCombo } from "../domain/service-kits.js";
 import { notifyWaitlistOpening } from "../services/waitlist-notify.js";
@@ -592,8 +593,8 @@ export function appointmentRoutes(databaseUrl: string) {
 		if (!biz) return c.json({ error: "Negócio não encontrado" }, 404);
 
 		const token = confirmationToken(id, appt.startsAt);
-		// split sempre retorna ≥1 elemento; ?? só satisfaz o typechecker
-		const base = c.req.url.split("/v1/")[0] as string;
+		// origem base para montar o link de confirmação (https em prod, http em dev/test)
+		const base = publicOrigin(c);
 		const link = `${base}/p/${biz.slug}/confirm/${id}?token=${token}`;
 		return c.json({ link });
 	});
