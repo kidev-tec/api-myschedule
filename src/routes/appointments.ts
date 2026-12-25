@@ -38,7 +38,6 @@ import {
 } from "../db/schema.js";
 import { overlaps } from "../domain/booking.js";
 import { confirmationToken } from "../domain/confirmation-token.js";
-import { publicOrigin } from "../domain/public-origin.js";
 import {
 	isValidBufferMin,
 	isValidDurationMin,
@@ -53,6 +52,7 @@ import {
 	isValidCents,
 	paymentStatus,
 } from "../domain/payment-status.js";
+import { publicOrigin } from "../domain/public-origin.js";
 import { startsOnOrBeforeToday } from "../domain/schedule-day.js";
 import { resolveCombo } from "../domain/service-kits.js";
 import { notifyWaitlistOpening } from "../services/waitlist-notify.js";

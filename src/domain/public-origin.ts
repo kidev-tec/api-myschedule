@@ -25,7 +25,7 @@ export function publicOrigin(c: Context): string {
 		if (parsed.protocol !== "https:") {
 			throw new Error("PUBLIC_BASE_URL deve usar https:// em produção");
 		}
-		return publicBaseUrl;
+		return parsed.origin;
 	}
 
 	// Em dev/test, usa a origem da requisição

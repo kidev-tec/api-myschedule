@@ -40,7 +40,6 @@ import {
 } from "../db/schema.js";
 import { overlaps } from "../domain/booking.js";
 import { verifyConfirmationToken } from "../domain/confirmation-token.js";
-import { publicOrigin } from "../domain/public-origin.js";
 import {
 	isWithinWorkingHours,
 	occupiedEnd,
@@ -48,6 +47,7 @@ import {
 } from "../domain/duration.js";
 import { phoneDigitsBr, phoneMatchKeys } from "../domain/phone-br.js";
 import { proLabel } from "../domain/pro-label.js";
+import { publicOrigin } from "../domain/public-origin.js";
 import { kitItemsFor, resolveCombo } from "../domain/service-kits.js";
 import { notify } from "../services/notify.js";
 import {

@@ -141,4 +141,21 @@ describe("publicOrigin()", () => {
 
 		process.env.NODE_ENV = originalNodeEnv;
 	});
+
+	it("production mode: devolve só a origem (barra final e path removidos)", async () => {
+		const originalNodeEnv = process.env.NODE_ENV;
+		const originalPublicBaseUrl = process.env.PUBLIC_BASE_URL;
+		process.env.NODE_ENV = "production";
+		const { publicOrigin } = await import("../../src/domain/public-origin.js");
+		const mockContext = { req: { url: "http://evil.test/x" } } as never;
+
+		process.env.PUBLIC_BASE_URL = "https://api.agenva.com.br/";
+		expect(publicOrigin(mockContext)).toBe("https://api.agenva.com.br");
+		process.env.PUBLIC_BASE_URL = "https://api.agenva.com.br/v1/base?x=1";
+		expect(publicOrigin(mockContext)).toBe("https://api.agenva.com.br");
+
+		process.env.NODE_ENV = originalNodeEnv;
+		if (originalPublicBaseUrl === undefined) delete process.env.PUBLIC_BASE_URL;
+		else process.env.PUBLIC_BASE_URL = originalPublicBaseUrl;
+	});
 });

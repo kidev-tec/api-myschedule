@@ -25,6 +25,18 @@ const envSchema = z.object({
 
 export type Env = z.infer<typeof envSchema>;
 
+/** ADDENDUM D3: em production, PUBLIC_BASE_URL é obrigatória e https. */
+function publicBaseUrlProblem(raw: Env["PUBLIC_BASE_URL"]): string | null {
+	if (!raw.trim()) return "obrigatória em produção (https://...)";
+	let url: URL;
+	try {
+		url = new URL(raw.trim());
+	} catch {
+		return "URL inválida (use https://...)";
+	}
+	return url.protocol === "https:" ? null : "deve usar https:// em produção";
+}
+
 /**
  * Valida variáveis de ambiente. Recebe um objeto (injetável para testes).
  * Lança com mensagem clara indicando qual variável está inválida.
@@ -37,6 +49,14 @@ export function validateEnv(raw: Record<string, string | undefined>): Env {
 		throw new Error(
 			`Env inválida: ${path} — ${issue?.message}. Corrija o .env e reinicie.`,
 		);
+	}
+	if (parsed.data.NODE_ENV === "production") {
+		const problem = publicBaseUrlProblem(parsed.data.PUBLIC_BASE_URL);
+		if (problem) {
+			throw new Error(
+				`Env inválida: PUBLIC_BASE_URL — ${problem}. Corrija o .env e reinicie.`,
+			);
+		}
 	}
 	return parsed.data;
 }

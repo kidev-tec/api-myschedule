@@ -58,8 +58,6 @@ export function createApp(opts: {
 }) {
 	const app = new Hono<AppEnv>();
 
-	app.get("/health", (c) => c.json({ ok: true, ts: new Date().toISOString() }));
-
 	// RF-S9 (SPEC-seguranca-lgpd): security headers globais (D2 do ADDENDUM).
 	// Apenas os 4 headers do SPEC; defaults extras desligados para não divergir.
 	// Caddy não adiciona esses headers (evita duplicata).
@@ -69,7 +67,7 @@ export function createApp(opts: {
 			xContentTypeOptions: true, // X-Content-Type-Options: nosniff
 			xFrameOptions: "DENY",
 			referrerPolicy: "strict-origin-when-cross-origin",
-			strictTransportSecurity: "max-age=15552000; includeSubDomains",
+			strictTransportSecurity: "max-age=15552000",
 			crossOriginEmbedderPolicy: false,
 			crossOriginOpenerPolicy: false,
 			crossOriginResourcePolicy: false,
@@ -79,6 +77,8 @@ export function createApp(opts: {
 			xXssProtection: false,
 		}),
 	);
+
+	app.get("/health", (c) => c.json({ ok: true, ts: new Date().toISOString() }));
 
 	// CORS do painel admin: antes da auth (preflight vem sem token).
 	app.use("/v1/admin/*", adminCors(opts.corsOrigins));
