@@ -8,6 +8,11 @@ const envSchema = z.object({
 		.default("development"),
 	DATABASE_URL: z.string().min(1, "obrigatória (postgres://...)"),
 	CORS_ORIGINS: z.string().default("*"),
+	// URL pública da API em produção (HTTPS). Obrigatória em production:
+	// usadas para montar og:url/og:image e links de confirmação sem depender
+	// do Host/X-Forwarded-Proto (forjáveis). Falha rápida se ausente ou não-HTTPS.
+	// Nota: em dev/test, pode ser vazia (usa origem da requisição).
+	PUBLIC_BASE_URL: z.string().optional().default(""),
 	// Auth = Firebase (Rafael, 09/09): a API valida o ID token emitido pelo
 	// Firebase Auth (email/senha + Google OAuth). Sem JWT próprio.
 	FIREBASE_PROJECT_ID: z

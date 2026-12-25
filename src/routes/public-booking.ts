@@ -40,6 +40,7 @@ import {
 } from "../db/schema.js";
 import { overlaps } from "../domain/booking.js";
 import { verifyConfirmationToken } from "../domain/confirmation-token.js";
+import { publicOrigin } from "../domain/public-origin.js";
 import {
 	isWithinWorkingHours,
 	occupiedEnd,
@@ -699,7 +700,7 @@ export function publicBookingRoutes(databaseUrl: string) {
 		}
 		// og:image/og:url exigem URL ABSOLUTA (crawler do WhatsApp não resolve
 		// caminho relativo — pitfall B8). Origem vem do próprio request.
-		const origin = new URL(c.req.url).origin;
+		const origin = publicOrigin(c);
 		return c.html(
 			publicPageHtml(slug, origin, loaded?.biz.businessType, bizName, hasLogo),
 		);
