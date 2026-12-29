@@ -347,9 +347,12 @@ describe("POST /v1/billing/checkout", () => {
 			.mockResolvedValueOnce(json({ data: [{ invoiceUrl: "https://n" }] }));
 		expect((await checkout()).status).toBe(201);
 		const sent = JSON.parse(fetchMock.mock.calls[2]?.[1]?.body as string);
-		const days = (Date.parse(sent.nextDueDate) - Date.now()) / 86_400_000;
-		expect(days).toBeGreaterThan(3.9);
-		expect(days).toBeLessThanOrEqual(5);
+		// vence no fim do dia de Brasília: não perde dia de teste, em qualquer hora
+		const days =
+			(Date.parse(`${sent.nextDueDate}T23:59:59-03:00`) - Date.now()) /
+			86_400_000;
+		expect(days).toBeGreaterThan(4.99);
+		expect(days).toBeLessThanOrEqual(6);
 	});
 
 	it("CPF recusado pelo Asaas → 400 pedindo para conferir", async () => {
