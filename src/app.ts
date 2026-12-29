@@ -5,6 +5,7 @@
 
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
+import { secureHeaders } from "hono/secure-headers";
 import { adminCors } from "./middleware/admin-cors.js";
 import {
 	clientIp,
@@ -56,6 +57,26 @@ export function createApp(opts: {
 	corsOrigins?: string;
 }) {
 	const app = new Hono<AppEnv>();
+
+	// RF-S9 (SPEC-seguranca-lgpd): security headers globais (D2 do ADDENDUM).
+	// Apenas os 4 headers do SPEC; defaults extras desligados para não divergir.
+	// Caddy não adiciona esses headers (evita duplicata).
+	app.use(
+		"*",
+		secureHeaders({
+			xContentTypeOptions: true, // X-Content-Type-Options: nosniff
+			xFrameOptions: "DENY",
+			referrerPolicy: "strict-origin-when-cross-origin",
+			strictTransportSecurity: "max-age=15552000",
+			crossOriginEmbedderPolicy: false,
+			crossOriginOpenerPolicy: false,
+			crossOriginResourcePolicy: false,
+			originAgentCluster: false,
+			xDownloadOptions: false,
+			xPermittedCrossDomainPolicies: false,
+			xXssProtection: false,
+		}),
+	);
 
 	app.get("/health", (c) => c.json({ ok: true, ts: new Date().toISOString() }));
 
