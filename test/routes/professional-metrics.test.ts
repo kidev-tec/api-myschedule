@@ -504,6 +504,33 @@ describe("AC-03 — ocupação: sem expediente e dedução de time_off", () => {
 	});
 });
 
+describe("AC-03 — time_offs sobrepostos do mesmo profissional", () => {
+	it("minutos em comum são descontados uma vez só, sem misturar profissionais", async () => {
+		const f = await seed("ovl");
+		verifyMock.mockImplementation(async (t: string) => ({ uid: t }));
+		const day = addDays(today, -5);
+		await sqlx`DELETE FROM time_offs WHERE business_id = ${f.businessId}`;
+		await sqlx`DELETE FROM working_hours WHERE user_id IN (${f.u1}, ${f.u2})`;
+		for (const u of [f.u1, f.u2]) {
+			await sqlx`INSERT INTO working_hours (user_id, weekday, start_time, end_time)
+				VALUES (${u}, ${weekday(day)}, '09:00', '17:00')`;
+		}
+		const off = (user: string, h1: number, h2: number) =>
+			sqlx`INSERT INTO time_offs (user_id, business_id, starts_at, ends_at)
+				VALUES (${user}, ${f.businessId}, ${localAt(day, h1)}, ${localAt(day, h2)})`;
+		// U1: 09–13 + 12–16 → 09–16 (sobram 60); U2: 12–16 (sobram 240)
+		await off(f.u1, 9, 13);
+		await off(f.u1, 12, 16);
+		await off(f.u2, 12, 16);
+		const res = await get(f.token, `?from=${day}&to=${day}`);
+		expect(res.status).toBe(200);
+		const j = (await res.json()) as {
+			occupancy: { available_minutes: number };
+		};
+		expect(j.occupancy.available_minutes).toBe(300);
+	});
+});
+
 describe("AC-04 — isolamento multi-tenant (fixture B)", () => {
 	it("respostas idênticas, zero IDs cruzados, mutation em B não muda A", async () => {
 		const A = await seed("A");
