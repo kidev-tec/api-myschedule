@@ -34,6 +34,16 @@ export const openApiSpec = {
 			description:
 				"Recebimentos, contas a receber, despesas, caixa diário, relatórios e metas",
 		},
+		{
+			name: "Professional",
+			description:
+				"Professional Center: KPIs comerciais/operacionais consolidados do próprio negócio",
+		},
+		{
+			name: "CRM",
+			description:
+				"CRM & Retention: clientes em risco e inativos para reativação",
+		},
 		{ name: "WorkingHours", description: "Horário de funcionamento" },
 		{
 			name: "PublicBooking",
@@ -688,6 +698,130 @@ export const openApiSpec = {
 					{ name: "to", in: "query", schema: { type: "string" } },
 				],
 				responses: { "200": { description: "{ sessions[] }" } },
+			},
+		},
+		"/v1/professional/metrics": {
+			get: {
+				tags: ["Professional"],
+				summary:
+					"Bundle executivo do negócio: receita (D1), em aberto, prevista, atendimentos (D10), ocupação, clientes e série diária",
+				description:
+					"from/to = datas locais do negócio (AAAA-MM-DD, até 366 dias). " +
+					"realized/open/sold/ticket reutilizam as fórmulas D1/D10 do /finance/reports/summary " +
+					"(validação cruzada). projected = agenda futura ativa na janela; " +
+					"occupancy = atendimentos/expediente (working_hours − time_offs); " +
+					"clients = ativos/novos/recorrentes na janela. GET puro (paywall isento).",
+				parameters: [
+					{
+						name: "from",
+						in: "query",
+						required: true,
+						schema: { type: "string", format: "date" },
+					},
+					{
+						name: "to",
+						in: "query",
+						required: true,
+						schema: { type: "string", format: "date" },
+					},
+				],
+				responses: {
+					"200": {
+						description:
+							"{ from, to, timezone, generated_at, revenue{realized_cents,open_cents,projected_cents}, services{done_count,sold_cents,avg_ticket_cents,avg_per_client_cents}, occupancy{available_minutes,occupied_minutes,blocked_minutes,occupancy_pct}, clients{active,new,returning,recurrence_pct}, series[{date,revenue_cents,sold_cents,done_count,occupied_minutes,available_minutes}] }",
+					},
+					"400": { description: "Período inválido" },
+				},
+			},
+		},
+		"/v1/crm/retention/at-risk": {
+			get: {
+				tags: ["CRM"],
+				summary:
+					"Clientes em risco por serviço (ciclo de retorno × dias sem visita), 1 linha por cliente",
+				description:
+					"Ciclo = mediana dos gaps de retornos por (cliente, serviço) no lookback " +
+					"(≥3 pares; senão mediana do negócio). Em risco: days_since > cycle × threshold " +
+					"E sem appointment futuro do par. Ordenado overdue_ratio DESC. " +
+					"Telefone mascarado; marketing_consent decidido pelo profissional.",
+				parameters: [
+					{
+						name: "threshold",
+						in: "query",
+						schema: {
+							type: "number",
+							default: 1.3,
+							minimum: 1.0,
+							maximum: 3.0,
+						},
+					},
+					{
+						name: "lookback_days",
+						in: "query",
+						schema: {
+							type: "integer",
+							default: 180,
+							minimum: 30,
+							maximum: 365,
+						},
+					},
+					{
+						name: "page",
+						in: "query",
+						schema: { type: "integer", default: 1, minimum: 1 },
+					},
+					{
+						name: "page_size",
+						in: "query",
+						schema: { type: "integer", default: 20, minimum: 1, maximum: 100 },
+					},
+				],
+				responses: {
+					"200": {
+						description:
+							"{ meta{threshold,lookback_days,today}, summary{at_risk_clients,with_future_appointment_excluded}, services[{service_id,service_name,pairs_count,distinct_clients,median_cycle_days,cycle_source}], business_median_cycle_days, page, page_size, total, items[] }",
+					},
+					"400": {
+						description: "Parâmetro fora da faixa / paginação inválida",
+					},
+				},
+			},
+		},
+		"/v1/crm/retention/inactive": {
+			get: {
+				tags: ["CRM"],
+				summary:
+					"Clientes inativos (sem retorno há `days` dias e sem agenda futura)",
+				description:
+					"days_since do último atendimento concluído (histórico completo) > days " +
+					"E nenhum appointment futuro. lifetime_sold_cents = Σ price_cents dos done. " +
+					"Ordenado days_since DESC. Cliente soft-deleted nunca aparece.",
+				parameters: [
+					{
+						name: "days",
+						in: "query",
+						schema: { type: "integer", default: 60, minimum: 30, maximum: 365 },
+					},
+					{
+						name: "page",
+						in: "query",
+						schema: { type: "integer", default: 1, minimum: 1 },
+					},
+					{
+						name: "page_size",
+						in: "query",
+						schema: { type: "integer", default: 20, minimum: 1, maximum: 100 },
+					},
+				],
+				responses: {
+					"200": {
+						description:
+							"{ meta{days,today}, summary{inactive_clients,with_future_appointment_excluded}, page, page_size, total, items[{client_id,name,phone_e164,marketing_consent,last_visit_date,days_since,last_service_name,total_done_visits,lifetime_sold_cents,next_appointment_at}] }",
+					},
+					"400": {
+						description: "Parâmetro fora da faixa / paginação inválida",
+					},
+				},
 			},
 		},
 		"/v1/finance/reports/summary": {
