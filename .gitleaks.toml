@@ -1,0 +1,12 @@
+# gitleaks — SPEC-GOV-1 D-3. Regras padrão + allowlist só por fingerprint justificada
+# (use .gitleaksignore para fingerprints revisadas; segredo real = rotacionar, nunca allowlistar).
+[extend]
+useDefault = true
+
+[allowlist]
+description = "artefatos gerados"
+paths = [
+  '''(^|/)coverage/''',
+  '''(^|/)dist/''',
+  '''(^|/)node_modules/''',
+]

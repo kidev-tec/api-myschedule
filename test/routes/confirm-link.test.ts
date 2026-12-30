@@ -111,6 +111,23 @@ describe("RF-B01 — confirm-link (authed)", () => {
 		expect(link).toContain(`token=${confirmationToken(apptId, startsAt)}`);
 	});
 
+	it("AC-H8: link usa publicOrigin (PUBLIC_BASE_URL https em produção)", async () => {
+		vi.stubEnv("NODE_ENV", "production");
+		vi.stubEnv("PUBLIC_BASE_URL", "https://x.test/");
+		try {
+			const res = await app.request(`/v1/appointments/${apptId}/confirm-link`, {
+				headers: { ...h, "x-forwarded-host": "evil.test" },
+			});
+			expect(res.status).toBe(200);
+			const { link } = (await res.json()) as { link: string };
+			expect(
+				link.startsWith(`https://x.test/p/${slug}/confirm/${apptId}?token=`),
+			).toBe(true);
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
 	it("id inválido → 400; agendamento de outro business → 404", async () => {
 		const bad = await app.request("/v1/appointments/xxx/confirm-link", {
 			headers: h,
