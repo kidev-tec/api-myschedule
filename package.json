@@ -27,7 +27,7 @@
     "firebase-admin": "^14.3.0",
     "hono": "^4.13.7",
     "ioredis": "^6.0.0",
-    "postgres": "^3.4.9",
+    "postgres": "^4.4.0",
     "zod": "^4.5.4"
   },
   "devDependencies": {
