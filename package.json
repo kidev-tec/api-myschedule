@@ -23,7 +23,7 @@
   "dependencies": {
     "@hono/node-server": "^2.1.1",
     "bullmq": "^6.3.4",
-    "drizzle-orm": "^0.45.2",
+    "drizzle-orm": "^0.45.4",
     "firebase-admin": "^14.3.0",
     "hono": "^4.13.7",
     "ioredis": "^6.0.0",
