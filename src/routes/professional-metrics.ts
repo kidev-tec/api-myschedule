@@ -127,16 +127,24 @@ export function professionalMetricsRoutes(databaseUrl: string) {
 				SELECT day, sum(extract(epoch FROM (end_time - start_time)) / 60)::int AS mins
 				FROM wh_rows GROUP BY day
 			),
+			-- folgas sobrepostas do mesmo profissional viram um intervalo só,
+			-- senão os minutos em comum são descontados mais de uma vez
+			merged_offs AS (
+				SELECT tf.user_id, unnest(range_agg(tstzrange(tf.starts_at, tf.ends_at))) AS off
+				FROM time_offs tf
+				JOIN users u ON u.id = tf.user_id AND u.business_id = ${biz}
+				GROUP BY tf.user_id
+			),
 			offs AS (
 				SELECT r.day,
-					sum(GREATEST(0, extract(epoch FROM (
-						LEAST(tf.ends_at, (r.day::timestamp + r.end_time) AT TIME ZONE ${tz})
-														- GREATEST(tf.starts_at, (r.day::timestamp + r.start_time) AT TIME ZONE ${tz})
-												)) / 60))::int AS off_mins
+					sum(extract(epoch FROM (
+						LEAST(upper(mo.off), (r.day::timestamp + r.end_time) AT TIME ZONE ${tz})
+						- GREATEST(lower(mo.off), (r.day::timestamp + r.start_time) AT TIME ZONE ${tz})
+					)) / 60)::int AS off_mins
 				FROM wh_rows r
-				JOIN time_offs tf ON tf.user_id = r.user_id
-					AND tf.starts_at < (r.day::timestamp + r.end_time) AT TIME ZONE ${tz}
-					AND tf.ends_at > (r.day::timestamp + r.start_time) AT TIME ZONE ${tz}
+				JOIN merged_offs mo ON mo.user_id = r.user_id
+					AND lower(mo.off) < (r.day::timestamp + r.end_time) AT TIME ZONE ${tz}
+					AND upper(mo.off) > (r.day::timestamp + r.start_time) AT TIME ZONE ${tz}
 				GROUP BY r.day
 			)
 			SELECT base.day::text AS day, base.mins - COALESCE(offs.off_mins, 0) AS mins

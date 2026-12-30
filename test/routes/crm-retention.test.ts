@@ -335,6 +335,38 @@ describe("GET /v1/crm/retention/at-risk — fixture F06-A (AC-05/AC-06)", () => 
 		expect(j.items[0]!.client_id).toBe(f.clients.MP2);
 		expect(j.items[0]!.overdue_ratio).toBe(7.6);
 	});
+	it("gap que começa antes do lookback não entra no ciclo; a última visita segue valendo", async () => {
+		const f = await seedMedianPair();
+		verifyMock.mockImplementation(async (t: string) => ({ uid: t }));
+		const [u] = await sqlx<{ id: string }[]>`
+			SELECT id FROM users WHERE business_id = ${f.businessId}`;
+		const [c] = await sqlx<{ id: string }[]>`
+			INSERT INTO clients (business_id, name, phone_e164)
+			VALUES (${f.businessId}, 'MP3', '+551198760004') RETURNING id`;
+		// D-400 fora e D-100 dentro do lookback de 180 → gap de 300 dias ignorado
+		for (const d of [-400, -100]) {
+			const start = new Date(noonSP(addDays(today, d)).getTime() + 7_200_000);
+			const end = new Date(start.getTime() + 3_600_000);
+			await sqlx`INSERT INTO appointments (business_id, client_id, service_id, user_id,
+				starts_at, ends_at, occupied_until, status, source, price_cents, created_at)
+				VALUES (${f.businessId}, ${c!.id}, ${f.services.MPS!}, ${u!.id},
+					${start}, ${end}, ${end},
+					'done', 'app', 10000, now())`;
+		}
+		const res = await get(f.token, "/crm/retention/at-risk");
+		expect(res.status).toBe(200);
+		const j = (await res.json()) as {
+			business_median_cycle_days: number;
+			services: Array<{ median_cycle_days: number; pairs_count: number }>;
+			items: Array<{ client_id: string; overdue_ratio: number }>;
+		};
+		expect(j.services[0]!.pairs_count).toBe(4);
+		expect(j.services[0]!.median_cycle_days).toBe(25);
+		expect(j.business_median_cycle_days).toBe(25);
+		// última visita há 100 dias, ciclo 25 → em risco com ratio 4
+		const mp3 = j.items.find((i) => i.client_id === c!.id);
+		expect(mp3?.overdue_ratio).toBe(4);
+	});
 });
 
 describe("GET /v1/crm/retention/inactive — fixture F06-A (AC-07)", () => {

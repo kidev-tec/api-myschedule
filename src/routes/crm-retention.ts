@@ -157,8 +157,9 @@ export function crmRetentionRoutes(databaseUrl: string) {
 			for (let i = 1; i < days.length; i++) {
 				const gap =
 					(Date.parse(days[i]!) - Date.parse(days[i - 1]!)) / 86_400_000;
-				// gap só entra na amostra se o par de atendimentos está no lookback
-				if (days[i]! >= lookbackFrom) {
+				// gap só entra na amostra se as DUAS visitas estão no lookback
+				// (days é ordenado: basta checar a anterior)
+				if (days[i - 1]! >= lookbackFrom) {
 					const list = gapsByService.get(e.service) ?? [];
 					list.push(gap);
 					gapsByService.set(e.service, list);
