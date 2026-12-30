@@ -81,7 +81,7 @@ jobs:
       - name: Test + Coverage
         run: node node_modules/vitest/vitest.mjs run --coverage
       - name: Upload Coverage
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v7
         if: success()
         continue-on-error: true
         with:
