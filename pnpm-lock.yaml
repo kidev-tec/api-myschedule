@@ -15,7 +15,7 @@ importers:
         specifier: ^6.3.4
         version: 6.7.10(ioredis@6.1.0)(pg@8.23.1)
       drizzle-orm:
-        specifier: ^0.45.2
+        specifier: ^0.45.4
         version: 0.45.4(@opentelemetry/api@1.10.0)(pg@8.23.1)(postgres@3.4.9)
       firebase-admin:
         specifier: ^14.3.0
